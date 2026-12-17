@@ -1,0 +1,10 @@
+<Project>
+    <PropertyGroup>
+        <JukeboxTestBuildRoot>G:\omp works\.tmp\spirejukebox-build\tests\</JukeboxTestBuildRoot>
+        <BaseOutputPath>$(JukeboxTestBuildRoot)bin\</BaseOutputPath>
+        <OutputPath>$(JukeboxTestBuildRoot)bin\$(Configuration)\</OutputPath>
+        <BaseIntermediateOutputPath>$(JukeboxTestBuildRoot)obj\</BaseIntermediateOutputPath>
+        <IntermediateOutputPath>$(JukeboxTestBuildRoot)obj\$(Configuration)\</IntermediateOutputPath>
+        <MSBuildProjectExtensionsPath Condition="'$(MSBuildProjectExtensionsPath)' == ''">$(JukeboxTestBuildRoot)obj\</MSBuildProjectExtensionsPath>
+    </PropertyGroup>
+</Project>

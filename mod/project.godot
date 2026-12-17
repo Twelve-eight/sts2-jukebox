@@ -1,0 +1,9 @@
+; Minimal Godot 4.5 project descriptor for C# mod compilation (has_pck = false).
+config_version=5
+
+[application]
+config/name="SpireJukebox"
+config/features=PackedStringArray("4.5", "C#")
+
+[dotnet]
+project/assembly_name="SpireJukebox"

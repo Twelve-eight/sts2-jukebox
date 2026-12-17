@@ -1,0 +1,58 @@
+<Project Sdk="Godot.NET.Sdk/4.5.1" InitialTargets="CheckDependencyPaths">
+    <PropertyGroup>
+        <AssemblyName>SpireJukebox</AssemblyName>
+        <RootNamespace>SpireJukebox</RootNamespace>
+        <TargetFramework>net9.0</TargetFramework>
+        <ImplicitUsings>true</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <LangVersion>latest</LangVersion>
+
+        <AppOutputBase>$(MSBuildProjectDirectory)\</AppOutputBase>
+        <PathMap>$(AppOutputBase)=.\</PathMap>
+        <GodotDisabledSourceGenerators>GodotPluginsInitializer</GodotDisabledSourceGenerators>
+
+        <!-- Read-only reference to live Steam v0.115.0 assemblies (never written to). -->
+        <Sts2DataDir Condition="'$(Sts2DataDir)' == ''">G:\steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64</Sts2DataDir>
+
+        <!-- Suppress architecture mismatch warning (MSIL vs x64) and STS002 (no model loc tables). -->
+        <NoWarn>$(NoWarn);MSB3270;STS002</NoWarn>
+    </PropertyGroup>
+
+    <!--
+      STRICT BUILD BOUNDARY:
+      There is intentionally NO CopyToModsFolderOnBuild / GodotPublish / deploy target here.
+      Output & intermediate paths are pinned to G:\omp works\.tmp\spirejukebox-build\ via Directory.Build.props.
+    -->
+
+    <ItemGroup Condition="Exists('$(Sts2DataDir)')">
+        <Reference Include="0Harmony">
+            <HintPath>$(Sts2DataDir)\0Harmony.dll</HintPath>
+            <Private>false</Private>
+        </Reference>
+        <Reference Include="sts2">
+            <HintPath>$(Sts2DataDir)\sts2.dll</HintPath>
+            <Private>false</Private>
+        </Reference>
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Alchyr.Sts2.ModAnalyzers" Version="0.2.1" PrivateAssets="All" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="SpireJukebox.json" />
+        <None Include="Directory.Build.props" />
+    </ItemGroup>
+
+    <Target Name="CheckDependencyPaths">
+        <Error
+            Text="Slay the Spire 2 data directory not found at '$(Sts2DataDir)'"
+            Condition="'$(Sts2DataDir)' == '' or !Exists('$(Sts2DataDir)')" />
+        <Error
+            Text="Required assembly sts2.dll not found under '$(Sts2DataDir)'"
+            Condition="!Exists('$(Sts2DataDir)\sts2.dll')" />
+        <Error
+            Text="Required assembly 0Harmony.dll not found under '$(Sts2DataDir)'"
+            Condition="!Exists('$(Sts2DataDir)\0Harmony.dll')" />
+    </Target>
+</Project>

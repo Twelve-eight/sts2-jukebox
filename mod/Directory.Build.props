@@ -1,0 +1,16 @@
+<Project>
+    <!--
+      BUILD OUTPUT BOUNDARY:
+      All build outputs and intermediates are pinned under G:\omp works\.tmp\spirejukebox-build\.
+      Nothing in this project writes to C: or any Slay the Spire 2 game install directory.
+    -->
+    <PropertyGroup>
+        <JukeboxBuildRoot>G:\omp works\.tmp\spirejukebox-build\</JukeboxBuildRoot>
+        <BaseOutputPath>$(JukeboxBuildRoot)bin\</BaseOutputPath>
+        <OutputPath>$(JukeboxBuildRoot)bin\$(Configuration)\</OutputPath>
+        <BaseIntermediateOutputPath>$(JukeboxBuildRoot)obj\</BaseIntermediateOutputPath>
+        <IntermediateOutputPath>$(JukeboxBuildRoot)obj\$(Configuration)\</IntermediateOutputPath>
+        <MSBuildProjectExtensionsPath Condition="'$(MSBuildProjectExtensionsPath)' == ''">$(JukeboxBuildRoot)obj\</MSBuildProjectExtensionsPath>
+        <GodotPath Condition="'$(GodotPath)' == ''"></GodotPath>
+    </PropertyGroup>
+</Project>

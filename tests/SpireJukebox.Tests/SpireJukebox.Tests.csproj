@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net9.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <LangVersion>latest</LangVersion>
+        <AssemblyName>SpireJukebox.Tests</AssemblyName>
+    </PropertyGroup>
+
+    <!-- Compile pure C# Core modules directly with zero Godot/StS2/NuGet dependencies -->
+    <ItemGroup>
+        <Compile Include="..\..\mod\Code\Core\*.cs" Link="Core\%(Filename)%(Extension)" />
+    </ItemGroup>
+</Project>
