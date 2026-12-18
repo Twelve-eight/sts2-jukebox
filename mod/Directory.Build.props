@@ -5,7 +5,8 @@
       Nothing in this project writes to C: or any Slay the Spire 2 game install directory.
     -->
     <PropertyGroup>
-        <JukeboxBuildRoot>G:\omp works\.tmp\spirejukebox-build\</JukeboxBuildRoot>
+        <JukeboxBuildRoot Condition="'$(JukeboxBuildRoot)' == '' and Exists('G:\omp works')">G:\omp works\.tmp\spirejukebox-build\</JukeboxBuildRoot>
+        <JukeboxBuildRoot Condition="'$(JukeboxBuildRoot)' == ''">$(MSBuildThisFileDirectory)..\.build\</JukeboxBuildRoot>
         <BaseOutputPath>$(JukeboxBuildRoot)bin\</BaseOutputPath>
         <OutputPath>$(JukeboxBuildRoot)bin\$(Configuration)\</OutputPath>
         <BaseIntermediateOutputPath>$(JukeboxBuildRoot)obj\</BaseIntermediateOutputPath>

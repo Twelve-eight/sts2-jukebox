@@ -16,7 +16,7 @@ namespace SpireJukebox;
 internal static class SpireJukeboxRuntime
 {
     public const string ModId = "SpireJukebox";
-    public const string ModVersion = "1.0.1";
+    public const string ModVersion = "1.1.0";
 
     private static readonly object InitGate = new();
     private static bool _initialized;
@@ -96,6 +96,7 @@ internal static class SpireJukeboxRuntime
         if (_harmony != null)
         {
             AudioMonitorPatches.TryInstallOptionalBaseLibHook(_harmony);
+            AudioMonitorPatches.TryInstallOptionalBaseLibFmodAudioHook(_harmony);
         }
 
         try

@@ -1,6 +1,7 @@
 <Project>
     <PropertyGroup>
-        <JukeboxTestBuildRoot>G:\omp works\.tmp\spirejukebox-build\tests\</JukeboxTestBuildRoot>
+        <JukeboxTestBuildRoot Condition="'$(JukeboxTestBuildRoot)' == '' and Exists('G:\omp works')">G:\omp works\.tmp\spirejukebox-build\tests\</JukeboxTestBuildRoot>
+        <JukeboxTestBuildRoot Condition="'$(JukeboxTestBuildRoot)' == ''">$(MSBuildThisFileDirectory)..\..\.build\tests\</JukeboxTestBuildRoot>
         <BaseOutputPath>$(JukeboxTestBuildRoot)bin\</BaseOutputPath>
         <OutputPath>$(JukeboxTestBuildRoot)bin\$(Configuration)\</OutputPath>
         <BaseIntermediateOutputPath>$(JukeboxTestBuildRoot)obj\</BaseIntermediateOutputPath>

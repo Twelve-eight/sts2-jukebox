@@ -10,8 +10,10 @@ using SpireJukebox.Core;
 namespace SpireJukebox.Patches;
 
 /// <summary>
-/// Harmony observers & volume hooks on NAudioManager, NRunMusicController (including UpdateTrack / UpdateCustomTrack),
-/// and optional zero-dependency reflection hooks on BaseLib.Audio.ModAudio (PlaySound + UpdateVolumes).
+/// Harmony observers & volume hooks on NAudioManager, NRunMusicController (including UpdateCustomTrack /
+/// UpdateMusicParameter / UpdateTrack / TriggerEliteSecondPhase for dynamic boss & room phase tracking),
+/// and optional zero-dependency reflection hooks on BaseLib.Audio.ModAudio (PlaySound + UpdateVolumes)
+/// and BaseLib.Utils.FmodAudio (PlayMusic).
 /// </summary>
 internal static class AudioMonitorPatches
 {
@@ -21,18 +23,27 @@ internal static class AudioMonitorPatches
     private static PropertyInfo? _modSoundFileProp;
     private static PropertyInfo? _modSoundTypeProp;
     private static bool _baseLibHookInstalled;
+    private static bool _baseLibFmodHookInstalled;
 
     internal static void InstallAll(Harmony harmony)
     {
         foreach (var patchType in new[]
                  {
                      typeof(NAudioPlayMusicPatch),
+                     typeof(NAudioPlayLoopMusicPatch),
+                     typeof(NAudioPlayOneShotGameOverPatch),
+                     typeof(NAudioStopLoopMusicPatch),
                      typeof(NAudioStopMusicPatch),
                      typeof(NAudioSetBgmVolPatch),
                      typeof(NAudioSetMasterVolPatch),
                      typeof(NAudioUpdateMusicParamPatch),
                      typeof(RunMusicUpdateMusicPatch),
                      typeof(RunMusicPlayCustomPatch),
+                     typeof(RunMusicUpdateCustomTrackPatch),
+                     typeof(RunMusicUpdateMusicParamPatch),
+                     typeof(RunMusicUpdateTrackParamPatch),
+                     typeof(RunMusicTriggerEliteSecondPhasePatch),
+                     typeof(RunMusicToggleMerchantTrackPatch),
                      typeof(RunMusicStopCustomPatch),
                      typeof(RunMusicStopMusicPatch)
                  })
@@ -47,57 +58,8 @@ internal static class AudioMonitorPatches
             }
         }
 
-        InstallRunMusicTrackTransitionHooks(harmony);
         TryInstallOptionalBaseLibHook(harmony);
-    }
-
-    /// <summary>
-    /// Dynamically hooks NRunMusicController.UpdateTrack and UpdateCustomTrack (if present in the host build)
-    /// to stay synced with in-run room/phase track transitions without breaking if overloads differ across versions.
-    /// </summary>
-    private static void InstallRunMusicTrackTransitionHooks(Harmony harmony)
-    {
-        var postfix = AccessTools.Method(typeof(AudioMonitorPatches), nameof(RunMusicTrackTransitionPostfix));
-        if (postfix == null)
-            return;
-
-        foreach (string methodName in new[] { "UpdateTrack", "UpdateCustomTrack" })
-        {
-            try
-            {
-                var methods = typeof(NRunMusicController)
-                    .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-                    .Where(m => m.Name == methodName && !m.IsAbstract && !m.IsGenericMethod);
-
-                foreach (var method in methods)
-                {
-                    harmony.Patch(method, postfix: new HarmonyMethod(postfix));
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn($"[SpireJukebox] Optional {methodName} hook skipped: {ex.Message}");
-            }
-        }
-    }
-
-    private static void RunMusicTrackTransitionPostfix(NRunMusicController __instance)
-    {
-        if (TestMode.IsOn)
-            return;
-
-        try
-        {
-            string? track = ReadRunCurrentTrack(__instance);
-            if (!string.IsNullOrWhiteSpace(track))
-            {
-                SpireJukeboxRuntime.Controller?.OnGameTrackStarted(track, TrackSourceKind.GameFmod);
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Warn($"[SpireJukebox] RunMusicTrackTransitionPostfix error: {ex.Message}");
-        }
+        TryInstallOptionalBaseLibFmodAudioHook(harmony);
     }
 
     internal static void TryInstallOptionalBaseLibHook(Harmony harmony)
@@ -112,7 +74,10 @@ internal static class AudioMonitorPatches
                 return;
 
             var activeMusicField = modAudioType.GetField("_activeMusic", BindingFlags.NonPublic | BindingFlags.Static);
-            SpireJukeboxRuntime.GameAudioBridge?.SetBaseLibActiveMusicField(activeMusicField);
+            var volumeModDbField = modAudioType.GetField("VolumeModDb", BindingFlags.Public | BindingFlags.Static);
+            var extType = AccessTools.TypeByName("BaseLib.Extensions.AudioStreamPlayerExtensions");
+            var currentTweenField = extType?.GetField("CurrentTween", BindingFlags.Public | BindingFlags.Static);
+            SpireJukeboxRuntime.GameAudioBridge?.SetBaseLibReflectionFields(activeMusicField, volumeModDbField, currentTweenField);
 
             var playSoundMethod = modAudioType
                 .GetMethods(BindingFlags.Public | BindingFlags.Static)
@@ -138,8 +103,20 @@ internal static class AudioMonitorPatches
                 harmony.Patch(updateVolumesMethod, postfix: new HarmonyMethod(updatePostfix));
             }
 
+            if (extType != null)
+            {
+                var fadeInMethod = extType
+                    .GetMethods(BindingFlags.Public | BindingFlags.Static)
+                    .FirstOrDefault(m => m.Name == "FadeIn" && m.GetParameters().Length >= 1 && m.GetParameters()[0].ParameterType == typeof(AudioStreamPlayer));
+                var fadeInPostfix = AccessTools.Method(typeof(AudioMonitorPatches), nameof(BaseLibFadeInPostfix));
+                if (fadeInMethod != null && fadeInPostfix != null)
+                {
+                    harmony.Patch(fadeInMethod, postfix: new HarmonyMethod(fadeInPostfix));
+                }
+            }
+
             _baseLibHookInstalled = true;
-            Log.Info("[SpireJukebox] Optional BaseLib.Audio.ModAudio reflection monitors (PlaySound + UpdateVolumes) enabled.");
+            Log.Info("[SpireJukebox] Optional BaseLib.Audio.ModAudio reflection monitors (PlaySound + UpdateVolumes + FadeIn) enabled.");
         }
         catch (Exception ex)
         {
@@ -162,16 +139,148 @@ internal static class AudioMonitorPatches
             if (string.IsNullOrWhiteSpace(file))
                 return;
 
-            if (__result is AudioStreamPlayer player && GodotObject.IsInstanceValid(player))
-            {
-                SpireJukeboxRuntime.GameAudioBridge?.RegisterModAudioPlayer(player);
-            }
+            if (__result is not AudioStreamPlayer player || !GodotObject.IsInstanceValid(player))
+                return;
 
+            SpireJukeboxRuntime.GameAudioBridge?.RegisterModAudioPlayer(player);
             SpireJukeboxRuntime.Controller?.OnGameTrackStarted(file, TrackSourceKind.GameModAudio);
         }
         catch
         {
             // Never disrupt BaseLib audio playback
+        }
+    }
+
+    internal static void TryInstallOptionalBaseLibFmodAudioHook(Harmony harmony)
+    {
+        if (_baseLibFmodHookInstalled)
+            return;
+
+        try
+        {
+            var fmodAudioType = AccessTools.TypeByName("BaseLib.Utils.FmodAudio");
+            if (fmodAudioType == null)
+                return;
+
+            var playMusicMethod = fmodAudioType
+                .GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .FirstOrDefault(m =>
+                {
+                    if (m.Name != "PlayMusic") return false;
+                    var ps = m.GetParameters();
+                    return ps.Length >= 1 && ps[0].ParameterType == typeof(string);
+                });
+
+            var playPostfix = AccessTools.Method(typeof(AudioMonitorPatches), nameof(BaseLibFmodAudioPlayMusicPostfix));
+            if (playMusicMethod != null && playPostfix != null)
+            {
+                harmony.Patch(playMusicMethod, postfix: new HarmonyMethod(playPostfix));
+                _baseLibFmodHookInstalled = true;
+                Log.Info("[SpireJukebox] Optional BaseLib.Utils.FmodAudio.PlayMusic reflection monitor enabled.");
+            }
+
+            var createEventMethod = fmodAudioType.GetMethod("CreateEventInstance", BindingFlags.Public | BindingFlags.Static, [typeof(string)]);
+            var createEventPostfix = AccessTools.Method(typeof(AudioMonitorPatches), nameof(BaseLibFmodCreateEventPostfix));
+            if (createEventMethod != null && createEventPostfix != null)
+            {
+                harmony.Patch(createEventMethod, postfix: new HarmonyMethod(createEventPostfix));
+            }
+
+            var setBusVolMethod = fmodAudioType.GetMethod("SetBusVolume", BindingFlags.Public | BindingFlags.Static, [typeof(string), typeof(float)]);
+            var setBusVolPrefix = AccessTools.Method(typeof(AudioMonitorPatches), nameof(BaseLibFmodSetBusVolumePrefix));
+            if (setBusVolMethod != null && setBusVolPrefix != null)
+            {
+                harmony.Patch(setBusVolMethod, prefix: new HarmonyMethod(setBusVolPrefix));
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"[SpireJukebox] Optional BaseLib.Utils.FmodAudio monitor skipped: {ex.Message}");
+        }
+    }
+
+    private static void BaseLibFmodCreateEventPostfix(string? __0, object? __result)
+    {
+        try
+        {
+            if (TestMode.IsOn || string.IsNullOrWhiteSpace(__0) || __result is not GodotObject ev || !GodotObject.IsInstanceValid(ev))
+                return;
+
+            if (!__0.StartsWith("event:/music/", StringComparison.OrdinalIgnoreCase)
+                && __0.IndexOf("music", StringComparison.OrdinalIgnoreCase) < 0)
+                return;
+
+            SpireJukeboxRuntime.GameAudioBridge?.RegisterModFmodMusic(ev, 1f, isBusRouted: true);
+            SpireJukeboxRuntime.Controller?.OnGameTrackStarted(__0, TrackSourceKind.GameModAudio);
+        }
+        catch
+        {
+            // Never disrupt BaseLib FmodAudio event creation
+        }
+    }
+
+    private static void BaseLibFmodSetBusVolumePrefix(string? __0, ref float __1)
+    {
+        try
+        {
+            if (TestMode.IsOn || string.IsNullOrWhiteSpace(__0))
+                return;
+
+            var ctrl = SpireJukeboxRuntime.Controller;
+            if (ctrl != null
+                && ctrl.IsLocalAudioActive
+                && string.Equals(__0, "bus:/master/music", StringComparison.OrdinalIgnoreCase))
+            {
+                __1 = 0f;
+            }
+        }
+        catch
+        {
+            // Never disrupt BaseLib FmodAudio bus control
+        }
+    }
+
+    private static void BaseLibFmodAudioPlayMusicPostfix(object?[]? __args, object? __result)
+    {
+        try
+        {
+            if (TestMode.IsOn || __result is not GodotObject sound || !GodotObject.IsInstanceValid(sound))
+                return;
+
+            string? file = __args is { Length: >= 1 } ? __args[0] as string : null;
+            if (string.IsNullOrWhiteSpace(file))
+                return;
+
+            float baseVol = __args is { Length: >= 2 } && __args[1] is float f && !float.IsNaN(f) && !float.IsInfinity(f)
+                ? Math.Clamp(f, 0f, JukeboxConfigData.MaxTrackVolume)
+                : 1f;
+
+            SpireJukeboxRuntime.GameAudioBridge?.RegisterModFmodMusic(sound, baseVol, isBusRouted: false);
+            SpireJukeboxRuntime.Controller?.OnGameTrackStarted(file, TrackSourceKind.GameModAudio);
+        }
+        catch
+        {
+            // Never disrupt BaseLib FmodAudio playback
+        }
+    }
+
+    private static void BaseLibFadeInPostfix(AudioStreamPlayer? __0)
+    {
+        try
+        {
+            if (TestMode.IsOn || __0 == null || !GodotObject.IsInstanceValid(__0))
+                return;
+
+            var ctrl = SpireJukeboxRuntime.Controller;
+            if (ctrl == null)
+                return;
+
+            // Kill any FadeIn tween overwriting Jukebox mute or custom per-track volume (W29f SJ-M1)
+            ctrl.OnExternalModAudioVolumesUpdated();
+        }
+        catch
+        {
+            // Never disrupt BaseLib FadeIn
         }
     }
 
@@ -223,6 +332,90 @@ internal static class AudioMonitorPatches
             catch (Exception ex)
             {
                 Log.Warn($"[SpireJukebox] NAudioPlayMusicPatch error: {ex.Message}");
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(NAudioManager), nameof(NAudioManager.PlayLoop), typeof(string), typeof(bool))]
+    private static class NAudioPlayLoopMusicPatch
+    {
+        private static void Postfix(string path)
+        {
+            // Only observe music events played via PlayLoop (e.g. event:/music/byrdlett_evolution_music), ignoring SFX/ambience loops.
+            if (TestMode.IsOn || string.IsNullOrWhiteSpace(path))
+                return;
+
+            if (!path.StartsWith("event:/music/", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            try
+            {
+                SpireJukeboxRuntime.Controller?.OnGameTrackStarted(path, TrackSourceKind.GameFmod);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"[SpireJukebox] NAudioPlayLoopMusicPatch error: {ex.Message}");
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(NAudioManager), nameof(NAudioManager.PlayOneShot),
+        typeof(string), typeof(Dictionary<string, float>), typeof(float))]
+    private static class NAudioPlayOneShotGameOverPatch
+    {
+        private static bool Prefix(string path, ref float volume)
+        {
+            if (TestMode.IsOn
+                || !string.Equals(path, "event:/temp/sfx/game_over", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            try
+            {
+                var ctrl = SpireJukeboxRuntime.Controller;
+                if (ctrl == null)
+                    return true;
+
+                if (ctrl.IsLocalAudioActive)
+                    return false;
+
+                float trackVol = ctrl.ConfigStore.GetTrackVolume(path);
+                volume = Math.Clamp(volume * trackVol, 0f, JukeboxConfigData.MaxTrackVolume);
+                ctrl.OnGameTrackStarted(path, TrackSourceKind.GameFmod);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"[SpireJukebox] NAudioPlayOneShotGameOverPatch error: {ex.Message}");
+            }
+
+            return true;
+        }
+    }
+
+    [HarmonyPatch(typeof(NAudioManager), nameof(NAudioManager.StopLoop), typeof(string))]
+    private static class NAudioStopLoopMusicPatch
+    {
+        private static void Postfix(string path)
+        {
+            if (TestMode.IsOn || string.IsNullOrWhiteSpace(path))
+                return;
+
+            if (!path.StartsWith("event:/music/", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            try
+            {
+                var ctrl = SpireJukeboxRuntime.Controller;
+                if (ctrl?.CurrentGameTrack != null
+                    && string.Equals(ctrl.CurrentGameTrack.TrackId, JukeboxConfigStore.NormalizeTrackKey(path), StringComparison.Ordinal))
+                {
+                    ctrl.OnGameTrackStopped();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"[SpireJukebox] NAudioStopLoopMusicPatch error: {ex.Message}");
             }
         }
     }
@@ -348,6 +541,132 @@ internal static class AudioMonitorPatches
             catch (Exception ex)
             {
                 Log.Warn($"[SpireJukebox] RunMusicPlayCustomPatch error: {ex.Message}");
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(NRunMusicController), nameof(NRunMusicController.UpdateCustomTrack), typeof(string), typeof(float))]
+    private static class RunMusicUpdateCustomTrackPatch
+    {
+        private static void Postfix(string customTrack, float label)
+        {
+            if (TestMode.IsOn || string.IsNullOrWhiteSpace(customTrack))
+                return;
+
+            try
+            {
+                // UpdateCustomTrack updates the active Boss track's FMOD phase parameter without changing _currentTrack.
+                SpireJukeboxRuntime.Controller?.OnGameTrackPhaseUpdated(customTrack, label);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"[SpireJukebox] RunMusicUpdateCustomTrackPatch error: {ex.Message}");
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(NRunMusicController), nameof(NRunMusicController.UpdateMusicParameter), typeof(string), typeof(float))]
+    private static class RunMusicUpdateMusicParamPatch
+    {
+        private static void Postfix(string label, float trackIndex)
+        {
+            if (TestMode.IsOn || string.IsNullOrWhiteSpace(label))
+                return;
+
+            try
+            {
+                SpireJukeboxRuntime.Controller?.OnGameTrackPhaseUpdated(label, trackIndex);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"[SpireJukebox] RunMusicUpdateMusicParamPatch error: {ex.Message}");
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(NRunMusicController), nameof(NRunMusicController.UpdateTrack), typeof(string), typeof(float))]
+    private static class RunMusicUpdateTrackParamPatch
+    {
+        private static void Postfix(NRunMusicController __instance, string label, float trackIndex)
+        {
+            if (TestMode.IsOn || string.IsNullOrWhiteSpace(label))
+                return;
+
+            try
+            {
+                var ctrl = SpireJukeboxRuntime.Controller;
+                if (ctrl == null)
+                    return;
+
+                string? actTrack = ReadRunCurrentTrack(__instance);
+                if (ctrl.CurrentGameTrack == null && !string.IsNullOrWhiteSpace(actTrack))
+                {
+                    ctrl.OnGameTrackStarted(actTrack, TrackSourceKind.GameFmod);
+                }
+
+                // Only apply Act-level Progress parameters when the active track is the Act's regular track (not a Boss track).
+                ctrl.OnGameTrackPhaseUpdated(label, trackIndex, expectedTrackRawPath: actTrack);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"[SpireJukebox] RunMusicUpdateTrackParamPatch error: {ex.Message}");
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(NRunMusicController), nameof(NRunMusicController.TriggerEliteSecondPhase))]
+    private static class RunMusicTriggerEliteSecondPhasePatch
+    {
+        private static void Postfix(NRunMusicController __instance)
+        {
+            if (TestMode.IsOn)
+                return;
+
+            try
+            {
+                var ctrl = SpireJukeboxRuntime.Controller;
+                if (ctrl == null)
+                    return;
+
+                string? actTrack = ReadRunCurrentTrack(__instance);
+                if (ctrl.CurrentGameTrack == null && !string.IsNullOrWhiteSpace(actTrack))
+                {
+                    ctrl.OnGameTrackStarted(actTrack, TrackSourceKind.GameFmod);
+                }
+
+                ctrl.OnGameTrackPhaseUpdated("Progress", 8f, expectedTrackRawPath: actTrack);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"[SpireJukebox] RunMusicTriggerEliteSecondPhasePatch error: {ex.Message}");
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(NRunMusicController), nameof(NRunMusicController.ToggleMerchantTrack))]
+    private static class RunMusicToggleMerchantTrackPatch
+    {
+        private static void Postfix(NRunMusicController __instance)
+        {
+            if (TestMode.IsOn)
+                return;
+
+            try
+            {
+                var ctrl = SpireJukeboxRuntime.Controller;
+                if (ctrl == null)
+                    return;
+
+                string? actTrack = ReadRunCurrentTrack(__instance);
+                if (string.IsNullOrWhiteSpace(actTrack))
+                    return;
+
+                bool currentlyLeaving = ctrl.CurrentGameTrack?.VariantNote is "离开商店" or "Merchant End";
+                ctrl.OnGameTrackPhaseUpdated("Progress", currentlyLeaving ? 2f : 9f, expectedTrackRawPath: actTrack);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"[SpireJukebox] RunMusicToggleMerchantTrackPatch error: {ex.Message}");
             }
         }
     }

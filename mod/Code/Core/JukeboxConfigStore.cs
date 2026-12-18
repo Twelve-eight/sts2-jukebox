@@ -150,6 +150,96 @@ public sealed class JukeboxConfigStore
         return clamped;
     }
 
+    public bool IsFavorite(string? rawTrackKey)
+    {
+        string key = NormalizeTrackKey(rawTrackKey);
+        if (key.Length == 0)
+            return false;
+
+        lock (_gate)
+        {
+            return Data.FavoriteTrackIds.Contains(key, StringComparer.Ordinal);
+        }
+    }
+
+    public int GetFavoriteCount()
+    {
+        lock (_gate)
+        {
+            return Data.FavoriteTrackIds.Count;
+        }
+    }
+
+    public bool ToggleFavorite(string? rawTrackKey, bool saveImmediately = true)
+    {
+        string key = NormalizeTrackKey(rawTrackKey);
+        if (key.Length == 0)
+            return false;
+
+        bool nowFavorite;
+        lock (_gate)
+        {
+            int idx = Data.FavoriteTrackIds.FindIndex(x => string.Equals(x, key, StringComparison.Ordinal));
+            if (idx >= 0)
+            {
+                Data.FavoriteTrackIds.RemoveAt(idx);
+                nowFavorite = false;
+            }
+            else
+            {
+                Data.FavoriteTrackIds.Add(key);
+                nowFavorite = true;
+            }
+        }
+
+        if (saveImmediately)
+            Save();
+
+        return nowFavorite;
+    }
+
+    public string? GetCustomTrackLink(string? rawTrackKey)
+    {
+        string key = NormalizeTrackKey(rawTrackKey);
+        if (key.Length == 0)
+            return null;
+
+        lock (_gate)
+        {
+            return Data.TrackLinks.TryGetValue(key, out string? url)
+                ? GameTrackCatalog.TrySanitizeExternalUrl(url)
+                : null;
+        }
+    }
+
+    public bool SetCustomTrackLink(string? rawTrackKey, string? rawUrl, bool saveImmediately = true)
+    {
+        string key = NormalizeTrackKey(rawTrackKey);
+        if (key.Length == 0)
+            return false;
+
+        string? safeUrl = string.IsNullOrWhiteSpace(rawUrl) ? null : GameTrackCatalog.TrySanitizeExternalUrl(rawUrl);
+        if (!string.IsNullOrWhiteSpace(rawUrl) && safeUrl == null)
+            return false;
+
+        lock (_gate)
+        {
+            if (safeUrl == null)
+            {
+                Data.TrackLinks.Remove(key);
+            }
+            else
+            {
+                Data.TrackLinks[key] = safeUrl;
+            }
+        }
+
+        if (saveImmediately)
+            Save();
+
+        return true;
+    }
+
     public bool AddMusicFolder(string? folderPath, bool saveImmediately = true)
     {
         string normalized = NormalizeFolderPath(folderPath);
@@ -203,11 +293,13 @@ public sealed class JukeboxConfigStore
             try
             {
                 string json = File.ReadAllText(_configPath, Encoding.UTF8);
-                loaded = JsonSerializer.Deserialize<JukeboxConfigData>(json, JsonOptions) ?? new JukeboxConfigData();
+                loaded = JsonSerializer.Deserialize<JukeboxConfigData>(json, JsonOptions)
+                    ?? throw new JsonException("Deserialized null config object.");
             }
             catch (Exception ex)
             {
-                _warnLogger?.Invoke($"[SpireJukebox] Config load failed, using defaults: {ex.Message}");
+                TryBackupCorruptConfig();
+                _warnLogger?.Invoke($"[SpireJukebox] Config load failed (corrupt file backed up), using defaults: {ex.Message}");
                 loaded = new JukeboxConfigData();
             }
         }
@@ -221,6 +313,23 @@ public sealed class JukeboxConfigStore
         lock (_gate)
         {
             Data = loaded;
+        }
+    }
+
+    private void TryBackupCorruptConfig()
+    {
+        try
+        {
+            if (!File.Exists(_configPath))
+                return;
+
+            string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
+            string bakPath = $"{_configPath}.corrupt.{stamp}.bak";
+            File.Copy(_configPath, bakPath, overwrite: true);
+        }
+        catch
+        {
+            // Best-effort backup; never crash startup
         }
     }
 
@@ -292,6 +401,38 @@ public sealed class JukeboxConfigStore
             }
         }
         cfg.TrackVolumes = cleanVolumes;
+
+        // Normalize and deduplicate favorite track IDs while preserving user order
+        var cleanFavorites = new List<string>();
+        var seenFavs = new HashSet<string>(StringComparer.Ordinal);
+        if (cfg.FavoriteTrackIds != null)
+        {
+            foreach (string rawFav in cfg.FavoriteTrackIds)
+            {
+                string normFav = NormalizeTrackKey(rawFav);
+                if (normFav.Length > 0 && seenFavs.Add(normFav))
+                {
+                    cleanFavorites.Add(normFav);
+                }
+            }
+        }
+        cfg.FavoriteTrackIds = cleanFavorites;
+
+        // Normalize custom per-track external links (strictly https:// only)
+        var cleanLinks = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (cfg.TrackLinks != null)
+        {
+            foreach (var kv in cfg.TrackLinks)
+            {
+                string normKey = NormalizeTrackKey(kv.Key);
+                string? safeUrl = GameTrackCatalog.TrySanitizeExternalUrl(kv.Value);
+                if (normKey.Length > 0 && safeUrl != null)
+                {
+                    cleanLinks[normKey] = safeUrl;
+                }
+            }
+        }
+        cfg.TrackLinks = cleanLinks;
 
         // Normalize and deduplicate folder list
         var cleanFolders = new List<string>();

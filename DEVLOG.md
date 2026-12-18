@@ -1,5 +1,12 @@
 # DEVLOG.md — SpireJukebox 变更日志
 
+## 2026-12-18 — v1.1.0 24 首官方原名目录、全 12 首领分阶段追踪、跨源收藏与安全外链
+
+- **官方 24 首 `v0.115.0` 原声目录与中文触发场景**：完整收录 `Main Menu`、`Game Over`、四幕 8 首常规层、全 12 首领专属曲、`Event — Wongos` 与 `Byrdlett Evolution`，保留未翻译官方英文原名并将 5 条旧版兼容路径转后台解析；新增中英文触发场景说明及首领中文名搜索。
+- **全 12 首领与常规层动态分阶段追踪**：实时捕获全部 12 位首领战斗阶段变奏、`Main Menu ↔ Timeline` 切换及常规层房间/精英二阶段变奏；将 `ringing`、`beckon`、`kaiser_crab_direction` 辅助参数与主阶段分离还原防重复弹浮窗，并隔离常规层 `Progress` 防止覆盖首领曲阶段。
+- **跨源收藏夹 `★`、严格 `https://` 外链 `↗` 与损坏配置备份**：支持游戏原声、模组音乐与本地歌曲统一收藏（离线/卸载残留项保留显示以便取消收藏清理）；原版曲目默认跳转作曲家 Clark Aboud 官方 Bandcamp，支持 `config.json` `track_links` 自定义 `https://` 外链；坏配置自动备份 `.corrupt.YYYYMMDD-HHMMSS.bak`。
+- **文档与发版准备 `[C]`**：补充 `BaseLib.Utils.FmodAudio.PlayMusic` 可选纯反射静音/调音兼容与 `ModAudio.PlaySound` 空返回守卫；同步 [README.md](README.md) 与分发版 `dist/SpireJukebox/README.md`，新增 Steam Workshop 首发 VDF/文案/封面并接入 `.tooling/workshop-push-all.ps1` 门禁。`dotnet build -c Release` 0 警告 0 错误，`SpireJukebox.Tests` **`27/27 PASS`**，`--audit-pe` 11 条引用（0 外部 Mod 依赖）。实机与第三方音乐 Mod 联调标记 `[U]`。
+
 ## 2026-12-17 — v1.0.0 初始构建与 v1.0.1 零锚定金鱼盲审收口
 
 ### v1.0.0 初始构建

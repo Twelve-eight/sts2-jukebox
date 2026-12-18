@@ -1,0 +1,37 @@
+"workshopitem"
+{
+	"appid"		"2868840"
+	"contentfolder"		"G:\\omp works\\Sts\\sts2-jukebox\\workshop\\content"
+	"previewfile"		"G:\\omp works\\Sts\\sts2-jukebox\\workshop\\preview.png"
+	"visibility"		"0"
+	"title"		"SpireJukebox (尖塔唱片机 — 原声目录/分阶段追踪/本地音乐播放器)"
+	"description"		"[h1]SpireJukebox / 尖塔唱片机 (v1.1.0)[/h1]
+
+零外部依赖的《杀戮尖塔 2》原生风格常驻黑胶唱片机模组（[code]affects_gameplay: false[/code]）：屏幕角落常驻旋转黑胶图标，完整收录 [b]24 首 v0.115.0 官方英文原名实装 BGM 目录[/b]、[b]官方中文触发场景与全 12 首领动态分阶段追踪[/b]，并支持[b]本地自定义音乐文件夹播放（.mp3 / .ogg / .wav / .flac）[/b]、[b]跨源收藏夹 ★[/b]、[b]严格 https:// 外链跳转 ↗[/b]、[b]GalGame 风格切歌浮窗[/b]与[b]单曲独立音量记忆[/b]。
+
+[i]Zero-dependency native Spire-styled corner vinyl jukebox for Slay the Spire 2 (affects_gameplay: false). Features a complete 24-track v0.115.0 official BGM catalog with live 12-Boss and Act phase tracking, local custom playlist playback (.mp3/.ogg/.wav/.flac), cross-source favorites, strict https:// links, GalGame Now-Playing toasts, and per-track volume memory.[/i]
+
+[hr]
+
+[h2]核心特性 / Key Features (v1.1.0)[/h2]
+
+[list]
+[*][b]24 首 v0.115.0 官方英文原名目录 + 中文首领检索[/b]：核对游戏程序集与官方本地化，收录全部 24 首实装曲目（含 [code]Main Menu[/code]、[code]Game Over[/code]、四幕 8 首常规层、全 12 首领战曲、[code]Event — Wongos[/code] 与 [code]Byrdlett Evolution[/code]），保留未翻译英文原名；搜索框可直接搜「女王」「永世沙漏」「墨影幻灵 / 墨灵」「实验体」「仪式兽」「帝皇蟹」等中文名定位。
+[*][b]全 12 首领与常规层动态分阶段追踪[/b]：实时捕捉全部 12 位首领战斗阶段变奏、主菜单/历史时间线切换与常规层/精英二阶段变奏；独立分离 [code]ringing[/code]、[code]beckon[/code]、[code]kaiser_crab_direction[/code] 辅助状态，解除时无损还原主阶段且不重复弹浮窗。
+[*][b]本地自定义歌单（FMOD + Godot 双引擎 & 中文路径桥接）[/b]：默认扫描 [code]%APPDATA%/SlayTheSpire2/SpireJukebox/Music/[/code] 并支持在面板添加任意本地文件夹；优先使用游戏原生 [code]FmodServer[/code] 流播（中文路径同盘用 0 字节 NTFS 硬链接，跨盘用停播即清的单槽临时副本，不写游戏/Steam 目录），不可用时自动回退 Godot 4.5 播放器。
+[*][b]跨源收藏夹 ★ 与安全 https:// 外链 ↗[/b]：跨原声、模组与本地歌曲统一收藏（离线或卸载模组残留项仍保留显示以便清理）；原版曲默认可跳转作曲家 Clark Aboud 官方 Bandcamp，亦可在 [code]config.json[/code] 的 [code]track_links[/code] 自定义 [code]https://[/code] 链接；损坏配置自动生成带时间戳备份。
+[*][b]单曲独立音量 (0% ~ 150%) & 零存档污染[/b]：每首曲目独立记忆音量倍率，播放本地歌单时自动静音原声并随时恢复，全程不修改游戏存档 [code]SettingsSave.VolumeBgm[/code]。
+[*][b]原生尖塔视觉与 GalGame 切歌浮窗[/b]：零 [code].pck[/code] 程序化旋转黑胶与金色唱臂，支持四角停靠与拖拽微调；切歌滑出双行浮窗，悬停暂停淡出并查看完整路径。
+[/list]
+
+[hr]
+
+[h2]前置依赖与说明 / Requirements[/h2]
+
+[list]
+[*][b]前置依赖 / Dependencies[/b]：无（零外部 Mod 依赖；可选纯反射兼容 [code]BaseLib.Audio.ModAudio[/code] 与 [code]BaseLib.Utils.FmodAudio.PlayMusic[/code]；自建独立播放器的第三方音乐 Mod 暂不自动静音）
+[*][b]适用版本 / Game Version[/b]：Slay the Spire 2 [code]v0.115.0[/code]（[code]min_game_version: 0.114.0[/code]）
+[*][b]存档与联机安全 / Save Safety[/b]：纯 UI 与本地音频辅助（[code]affects_gameplay: false[/code]），零玩法改动
+[/list]"
+	"changenote"		"v1.1.0: 首次公开工坊发布（适配 v0.115.0）— 完整 24 首官方英文原名 BGM 目录、中文首领检索、全 12 首领与常规层动态分阶段追踪、跨源收藏夹、严格 https:// 外链、双引擎本地音乐播放与单曲独立音量记忆。"
+}

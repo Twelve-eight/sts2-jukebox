@@ -15,8 +15,8 @@ namespace SpireJukebox.UI;
 /// </summary>
 internal sealed partial class JukeboxPanel : PanelContainer
 {
-    public const float PanelWidth = 436f;
-    public const float PanelHeight = 560f;
+    public const float PanelWidth = 448f;
+    public const float PanelHeight = 628f;
 
     private readonly JukeboxController _controller;
     private readonly GameAudioBridge _audioBridge;
@@ -24,8 +24,10 @@ internal sealed partial class JukeboxPanel : PanelContainer
 
     private bool _isZh = true;
     private bool _suppressUiEvents;
+    private bool _isDraggingVolumeSlider;
     private string? _inspectedTrackId;
     private string _searchQuery = string.Empty;
+    private bool _favoritesOnly;
     private string _statusMessage = string.Empty;
     private bool _statusIsError;
     private float _pendingVolumeSaveTimer = -1f;
@@ -52,13 +54,17 @@ internal sealed partial class JukeboxPanel : PanelContainer
     private Label _nowPathLabel = null!;
     private Label _nowBadgeLabel = null!;
 
-    // Per-track volume controls
+    // Per-track volume, favorite, scenario & official link controls
     private Label _volTargetLabel = null!;
     private HSlider _volSlider = null!;
     private Label _volPercentLabel = null!;
     private Button _volResetButton = null!;
+    private Button _volFavoriteButton = null!;
+    private Button _volLinkButton = null!;
+    private Label _volScenarioLabel = null!;
 
     // Transport controls
+    private HBoxContainer _transportRow = null!;
     private Button _prevButton = null!;
     private Button _playPauseButton = null!;
     private Button _nextButton = null!;
@@ -73,6 +79,7 @@ internal sealed partial class JukeboxPanel : PanelContainer
 
     // Search & Track list
     private LineEdit _searchInput = null!;
+    private Button _favoritesFilterButton = null!;
     private Label _listCountLabel = null!;
     private VBoxContainer _trackListBox = null!;
     private Label _statusFooterLabel = null!;
@@ -183,8 +190,11 @@ internal sealed partial class JukeboxPanel : PanelContainer
 
     public void OnActiveTrackChanged()
     {
-        // When a new song actually starts playing, follow it in the per-track volume slider
-        _inspectedTrackId = null;
+        // When a new song starts playing, follow it unless the user is actively dragging the volume slider
+        if (!_isDraggingVolumeSlider)
+        {
+            _inspectedTrackId = null;
+        }
         RefreshAll();
     }
 
@@ -367,12 +377,32 @@ internal sealed partial class JukeboxPanel : PanelContainer
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ShrinkCenter
         };
+        _volSlider.DragStarted += () => _isDraggingVolumeSlider = true;
         _volSlider.ValueChanged += OnVolumeSliderChanged;
         _volSlider.DragEnded += OnVolumeSliderDragEnded;
         sliderRow.AddChild(_volSlider);
 
-        _volResetButton = CreateActionButton("100%", 54, 26, ResetSelectedTrackVolume);
+        _volResetButton = CreateActionButton("100%", 50, 26, ResetSelectedTrackVolume);
         sliderRow.AddChild(_volResetButton);
+
+        _volFavoriteButton = CreateActionButton("☆", 30, 26, ToggleSelectedTrackFavorite);
+        sliderRow.AddChild(_volFavoriteButton);
+
+        _volLinkButton = CreateActionButton("↗", 30, 26, OpenSelectedTrackExternalLink);
+        sliderRow.AddChild(_volLinkButton);
+
+        _volScenarioLabel = new Label
+        {
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            MaxLinesVisible = 3,
+            ClipText = true,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Pass
+        };
+        _volScenarioLabel.AddThemeFontSizeOverride("font_size", 11);
+        _volScenarioLabel.AddThemeColorOverride("font_color", JukeboxTheme.TextMuted);
+        col.AddChild(_volScenarioLabel);
     }
 
     private void BuildTransportBar(VBoxContainer parent)
@@ -380,6 +410,7 @@ internal sealed partial class JukeboxPanel : PanelContainer
         var row = new HBoxContainer();
         row.AddThemeConstantOverride("separation", 6);
         parent.AddChild(row);
+        _transportRow = row;
 
         _prevButton = CreateActionButton("⏮", 44, 32, () => _controller.PlayPreviousLocal());
         row.AddChild(_prevButton);
@@ -453,6 +484,13 @@ internal sealed partial class JukeboxPanel : PanelContainer
         };
         searchRow.AddChild(_searchInput);
 
+        _favoritesFilterButton = CreateActionButton("★", 78, 30, () =>
+        {
+            _favoritesOnly = !_favoritesOnly;
+            RefreshAll();
+        });
+        searchRow.AddChild(_favoritesFilterButton);
+
         _listCountLabel = new Label
         {
             VerticalAlignment = VerticalAlignment.Center,
@@ -464,6 +502,7 @@ internal sealed partial class JukeboxPanel : PanelContainer
 
         var listFrame = new PanelContainer
         {
+            CustomMinimumSize = new Vector2(0, 148),
             SizeFlagsVertical = SizeFlags.ExpandFill,
             SizeFlagsHorizontal = SizeFlags.ExpandFill
         };
@@ -498,7 +537,8 @@ internal sealed partial class JukeboxPanel : PanelContainer
         {
             ClipText = true,
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-            SizeFlagsHorizontal = SizeFlags.ExpandFill
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Pass
         };
         _statusFooterLabel.AddThemeFontSizeOverride("font_size", 11);
         _statusFooterLabel.AddThemeColorOverride("font_color", JukeboxTheme.TextMuted);
@@ -606,6 +646,14 @@ internal sealed partial class JukeboxPanel : PanelContainer
             _volTargetLabel.Text = JukeboxTheme.T(_isZh, "单曲独立音量（请先播放或选中曲目）", "Per-Track Volume (select a track)");
             _volSlider.Editable = false;
             _volResetButton.Disabled = true;
+            _volFavoriteButton.Disabled = true;
+            _volFavoriteButton.Text = "☆";
+            _volFavoriteButton.TooltipText = string.Empty;
+            ApplyHighlightButtonStyle(_volFavoriteButton, false);
+            _volLinkButton.Disabled = true;
+            _volLinkButton.TooltipText = string.Empty;
+            ApplyHighlightButtonStyle(_volLinkButton, false);
+            _volScenarioLabel.Text = JukeboxTheme.T(_isZh, "点击列表曲目可查看触发场景、阶段切换、收藏或外链", "Select any track to inspect trigger scenario, phases, favorite or link");
             _volSlider.SetValueNoSignal(100);
             _volPercentLabel.Text = "100%";
             _volPercentLabel.AddThemeColorOverride("font_color", JukeboxTheme.TextMuted);
@@ -615,19 +663,55 @@ internal sealed partial class JukeboxPanel : PanelContainer
         float vol = _controller.ConfigStore.GetTrackVolume(target.TrackId);
         int pct = (int)MathF.Round(vol * 100f);
         bool isCustom = _controller.ConfigStore.HasCustomTrackVolume(target.TrackId);
+        bool isFav = _controller.IsFavorite(target.TrackId);
+        TrackExternalLink? extLink = _controller.ResolveExternalLink(target);
+        string? scenario = GameTrackCatalog.ResolveTriggerScenario(target.RawPath, _isZh);
 
-        string shortTitle = target.DisplayTitle.Length > 22
-            ? target.DisplayTitle.Substring(0, 21) + "…"
+        string shortTitle = target.DisplayTitle.Length > 24
+            ? target.DisplayTitle.Substring(0, 23) + "…"
             : target.DisplayTitle;
         string customTag = isCustom ? JukeboxTheme.T(_isZh, " [已记忆]", " [Saved]") : string.Empty;
         _volTargetLabel.Text = JukeboxTheme.T(_isZh, $"单曲音量 · {shortTitle}{customTag}", $"Track Vol · {shortTitle}{customTag}");
-        _volTargetLabel.TooltipText = $"{target.DisplayTitle}\n{target.RawPath}";
+        _volTargetLabel.TooltipText = scenario != null
+            ? $"{target.DisplayTitle}\n{scenario}\n{target.RawPath}"
+            : $"{target.DisplayTitle}\n{target.RawPath}";
 
         _volSlider.Editable = true;
         _volResetButton.Disabled = !isCustom;
         _volSlider.SetValueNoSignal(pct);
         _volPercentLabel.Text = $"{pct}%";
         _volPercentLabel.AddThemeColorOverride("font_color", isCustom ? JukeboxTheme.GoldBright : JukeboxTheme.TextPrimary);
+
+        _volFavoriteButton.Disabled = false;
+        _volFavoriteButton.Text = isFav ? "★" : "☆";
+        _volFavoriteButton.TooltipText = isFav
+            ? JukeboxTheme.T(_isZh, "取消收藏当前曲目", "Remove from favorites")
+            : JukeboxTheme.T(_isZh, "收藏当前曲目", "Add to favorites");
+        ApplyHighlightButtonStyle(_volFavoriteButton, isFav);
+
+        _volLinkButton.Disabled = extLink == null;
+        _volLinkButton.TooltipText = extLink != null
+            ? $"{JukeboxTheme.T(_isZh, extLink.LabelZh, extLink.LabelEn)}\n{extLink.Url}"
+            : JukeboxTheme.T(_isZh, "当前曲目暂无外链（可在 config.json 的 track_links 中配置 https:// 链接）", "No external link (add https:// URL under track_links in config.json)");
+        ApplyHighlightButtonStyle(_volLinkButton, extLink?.IsExactTrackLink == true);
+
+        if (scenario != null)
+        {
+            _volScenarioLabel.Text = JukeboxTheme.T(_isZh, $"触发场景：{scenario}", $"Trigger: {scenario}");
+            _volScenarioLabel.TooltipText = scenario;
+        }
+        else if (target.SourceKind == TrackSourceKind.LocalFile)
+        {
+            _volScenarioLabel.Text = JukeboxTheme.T(_isZh,
+                $"本地路径：{GameTrackCatalog.FormatPathForDisplay(target.RawPath, 54)}",
+                $"Path: {GameTrackCatalog.FormatPathForDisplay(target.RawPath, 54)}");
+            _volScenarioLabel.TooltipText = target.RawPath;
+        }
+        else
+        {
+            _volScenarioLabel.Text = JukeboxTheme.T(_isZh, $"资源事件：{target.RawPath}", $"Event: {target.RawPath}");
+            _volScenarioLabel.TooltipText = target.RawPath;
+        }
     }
 
     private void RefreshTransportControls()
@@ -651,12 +735,22 @@ internal sealed partial class JukeboxPanel : PanelContainer
         _rescanButton.Text = JukeboxTheme.T(_isZh, "↻ 扫描", "↻ Scan");
         _rescanButton.TooltipText = JukeboxTheme.T(_isZh, "重新扫描所有本地音乐目录", "Rescan local music folders");
 
-        _folderSection.Visible = _controller.Mode == PlaybackMode.LocalPlaylist;
+        _transportRow.Visible = _controller.Mode == PlaybackMode.LocalPlaylist || _favoritesOnly;
+        _folderSection.Visible = _controller.Mode == PlaybackMode.LocalPlaylist && !_favoritesOnly;
         _folderInput.PlaceholderText = JukeboxTheme.T(_isZh, "粘贴本地绝对目录路径，如 D:\\Music", "Paste absolute folder path...");
         _addFolderButton.Text = JukeboxTheme.T(_isZh, "+ 添加", "+ Add");
-        _searchInput.PlaceholderText = _controller.Mode == PlaybackMode.LocalPlaylist
-            ? JukeboxTheme.T(_isZh, "搜索本地曲名 / 歌手 / 路径...", "Search local title / artist / path...")
-            : JukeboxTheme.T(_isZh, "搜索游戏原声曲名 / FMOD 路径...", "Search game BGM title / path...");
+        _searchInput.PlaceholderText = _favoritesOnly
+            ? JukeboxTheme.T(_isZh, "搜索收藏曲目（游戏原声 + 本地）...", "Search favorites (game + local)...")
+            : (_controller.Mode == PlaybackMode.LocalPlaylist
+                ? JukeboxTheme.T(_isZh, "搜索本地曲名 / 歌手 / 路径...", "Search local title / artist / path...")
+                : JukeboxTheme.T(_isZh, "搜索曲名 / 首领中文名(如女王、墨灵) / 触发场景...", "Search track / boss / trigger scenario..."));
+
+        int favCount = _controller.ConfigStore.GetFavoriteCount();
+        _favoritesFilterButton.Text = JukeboxTheme.T(_isZh, $"★ 收藏({favCount})", $"★ Fav({favCount})");
+        _favoritesFilterButton.TooltipText = _favoritesOnly
+            ? JukeboxTheme.T(_isZh, "点击返回全部曲目列表", "Show all tracks")
+            : JukeboxTheme.T(_isZh, "仅查看所有已收藏的曲目（游戏原声 + 本地音乐）", "Show only favorited tracks (game + local)");
+        ApplyHighlightButtonStyle(_favoritesFilterButton, _favoritesOnly);
     }
 
     private void RefreshFolderChips()
@@ -729,21 +823,34 @@ internal sealed partial class JukeboxPanel : PanelContainer
         }
 
         bool isLocal = _controller.Mode == PlaybackMode.LocalPlaylist;
-        IReadOnlyList<JukeboxTrackInfo> tracks = isLocal
-            ? _controller.FilterLocalTracks(_searchQuery)
-            : _controller.FilterGameTracks(_searchQuery);
+        IReadOnlyList<JukeboxTrackInfo> tracks = _favoritesOnly
+            ? _controller.FilterAllFavoriteTracks(_searchQuery)
+            : (isLocal
+                ? _controller.FilterLocalTracks(_searchQuery)
+                : _controller.FilterGameTracks(_searchQuery));
 
         _listCountLabel.Text = JukeboxTheme.T(_isZh, $"{tracks.Count} 首", $"{tracks.Count}");
 
         if (tracks.Count == 0)
         {
+            bool hasSearch = !string.IsNullOrWhiteSpace(_searchQuery);
+            string emptyText = hasSearch
+                ? JukeboxTheme.T(_isZh,
+                    $"未找到匹配「{_searchQuery.Trim()}」的曲目。",
+                    $"No tracks match \"{_searchQuery.Trim()}\".")
+                : (_favoritesOnly
+                    ? JukeboxTheme.T(_isZh,
+                        "收藏夹还是空的。\n点击任意曲目右侧的 ☆ 即可收藏。",
+                        "No favorite tracks yet.\nClick ☆ next to any track to bookmark it.")
+                    : (isLocal
+                        ? JukeboxTheme.T(_isZh,
+                            "未找到音频文件。\n可将 .mp3/.ogg/.wav/.flac 放入上方目录，\n或粘贴自定义文件夹路径后点击「+ 添加」。",
+                            "No local tracks found.\nPlace .mp3/.ogg/.wav/.flac files in a folder above\nor paste a folder path and click + Add.")
+                        : JukeboxTheme.T(_isZh, "没有匹配的游戏原声曲目。", "No matching game BGM tracks.")));
+
             var emptyLbl = new Label
             {
-                Text = isLocal
-                    ? JukeboxTheme.T(_isZh,
-                        "未找到音频文件。\n可将 .mp3/.ogg/.wav/.flac 放入上方目录，\n或粘贴自定义文件夹路径后点击「+ 添加」。",
-                        "No local tracks found.\nPlace .mp3/.ogg/.wav/.flac files in a folder above\nor paste a folder path and click + Add.")
-                    : JukeboxTheme.T(_isZh, "没有匹配的游戏原声曲目。", "No matching game BGM tracks."),
+                Text = emptyText,
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill
@@ -754,29 +861,47 @@ internal sealed partial class JukeboxPanel : PanelContainer
             return;
         }
 
-        string? activeId = isLocal ? _controller.CurrentLocalTrack?.TrackId : _controller.CurrentGameTrack?.TrackId;
+        string? activeLocalId = _controller.CurrentLocalTrack?.TrackId;
+        string? activeGameId = _controller.CurrentGameTrack?.TrackId;
         string? inspectedId = ResolveVolumeTargetTrack()?.TrackId;
 
         foreach (var track in tracks)
         {
-            bool isPlayingThis = string.Equals(track.TrackId, activeId, StringComparison.Ordinal)
-                && (!isLocal || _controller.IsLocalAudioActive);
+            bool trackIsLocal = track.SourceKind == TrackSourceKind.LocalFile;
+            bool isPlayingThis = trackIsLocal
+                ? (_controller.IsLocalAudioActive && string.Equals(track.TrackId, activeLocalId, StringComparison.Ordinal))
+                : (!_controller.IsLocalAudioActive && string.Equals(track.TrackId, activeGameId, StringComparison.Ordinal));
             bool isInspected = string.Equals(track.TrackId, inspectedId, StringComparison.Ordinal);
+            bool isFav = _controller.IsFavorite(track.TrackId);
             bool hasCustomVol = _controller.ConfigStore.HasCustomTrackVolume(track.TrackId);
             int volPct = (int)MathF.Round(_controller.ConfigStore.GetTrackVolume(track.TrackId) * 100f);
 
+            bool hasPhases = !trackIsLocal && GameTrackCatalog.HasDynamicPhases(track.RawPath);
+            string? rowScenario = !trackIsLocal ? GameTrackCatalog.ResolveTriggerScenario(track.RawPath, _isZh) : null;
+
             string prefix = isPlayingThis ? "▶ " : (isInspected ? "◆ " : "♪ ");
-            string suffix = hasCustomVol ? $"  [{volPct}%]" : string.Empty;
+            string kindPrefix = _favoritesOnly
+                ? (trackIsLocal ? JukeboxTheme.T(_isZh, "[本地] ", "[Local] ") : JukeboxTheme.T(_isZh, "[原声] ", "[Game] "))
+                : string.Empty;
+            string phaseTag = hasPhases ? JukeboxTheme.T(_isZh, " [分阶段]", " [Phases]") : string.Empty;
+            string suffix = hasCustomVol ? $" [{volPct}%]" : string.Empty;
+
+            var rowContainer = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            rowContainer.AddThemeConstantOverride("separation", 4);
+
+            string rowTip = rowScenario != null
+                ? $"{track.DisplayTitle}\n{rowScenario}\n{track.RawPath}\n{JukeboxTheme.T(_isZh, $"单曲音量：{volPct}%", $"Track Volume: {volPct}%")}"
+                : $"{track.DisplayTitle}\n{track.RawPath}\n{JukeboxTheme.T(_isZh, $"单曲音量：{volPct}%", $"Track Volume: {volPct}%")}";
 
             var btn = new Button
             {
-                Text = $"{prefix}{track.DisplayTitle}{suffix}",
+                Text = $"{prefix}{kindPrefix}{track.DisplayTitle}{phaseTag}{suffix}",
                 Alignment = HorizontalAlignment.Left,
                 ClipText = true,
                 TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
                 CustomMinimumSize = new Vector2(0, 30),
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
-                TooltipText = $"{track.DisplayTitle}\n{track.RawPath}\n{JukeboxTheme.T(_isZh, $"单曲音量：{volPct}%", $"Track Volume: {volPct}%")}"
+                TooltipText = rowTip
             };
 
             if (isPlayingThis)
@@ -798,7 +923,7 @@ internal sealed partial class JukeboxPanel : PanelContainer
             btn.Pressed += () =>
             {
                 _audioBridge.PlayUiClick();
-                if (isLocal)
+                if (capturedTrack.SourceKind == TrackSourceKind.LocalFile)
                 {
                     _inspectedTrackId = capturedTrack.TrackId;
                     _controller.PlayLocalById(capturedTrack.TrackId);
@@ -808,10 +933,45 @@ internal sealed partial class JukeboxPanel : PanelContainer
                     _inspectedTrackId = capturedTrack.TrackId;
                     RefreshVolumeControls();
                     RebuildTrackList();
+                    LayoutInvalidated?.Invoke();
                 }
             };
+            rowContainer.AddChild(btn);
 
-            _trackListBox.AddChild(btn);
+            var favBtn = new Button
+            {
+                Text = isFav ? "★" : "☆",
+                CustomMinimumSize = new Vector2(30, 30),
+                TooltipText = isFav
+                    ? JukeboxTheme.T(_isZh, "取消收藏", "Remove favorite")
+                    : JukeboxTheme.T(_isZh, "加入收藏", "Add favorite")
+            };
+            favBtn.AddThemeFontSizeOverride("font_size", 14);
+            if (isFav)
+            {
+                favBtn.AddThemeColorOverride("font_color", JukeboxTheme.GoldBright);
+                favBtn.AddThemeStyleboxOverride("normal", _rowStylePlaying);
+            }
+            else
+            {
+                favBtn.AddThemeColorOverride("font_color", JukeboxTheme.TextMuted);
+                favBtn.AddThemeStyleboxOverride("normal", _rowStyleNormal);
+            }
+            favBtn.MouseEntered += () => _audioBridge.PlayUiHover();
+            favBtn.Pressed += () =>
+            {
+                bool nowFav = _controller.ToggleFavorite(capturedTrack.TrackId);
+                _audioBridge.PlayUiToggle(nowFav);
+                SetStatus(
+                    nowFav
+                        ? JukeboxTheme.T(_isZh, $"已收藏：{capturedTrack.DisplayTitle}", $"Favorited: {capturedTrack.DisplayTitle}")
+                        : JukeboxTheme.T(_isZh, $"已取消收藏：{capturedTrack.DisplayTitle}", $"Unfavorited: {capturedTrack.DisplayTitle}"),
+                    isError: false);
+                RefreshAll();
+            };
+            rowContainer.AddChild(favBtn);
+
+            _trackListBox.AddChild(rowContainer);
         }
     }
 
@@ -820,6 +980,7 @@ internal sealed partial class JukeboxPanel : PanelContainer
         if (!string.IsNullOrWhiteSpace(_controller.LastError))
         {
             _statusFooterLabel.Text = $"⚠ {_controller.LastError}";
+            _statusFooterLabel.TooltipText = _statusFooterLabel.Text;
             _statusFooterLabel.AddThemeColorOverride("font_color", JukeboxTheme.AccentError);
             return;
         }
@@ -827,6 +988,7 @@ internal sealed partial class JukeboxPanel : PanelContainer
         if (!string.IsNullOrWhiteSpace(_statusMessage))
         {
             _statusFooterLabel.Text = _statusMessage;
+            _statusFooterLabel.TooltipText = _statusMessage;
             _statusFooterLabel.AddThemeColorOverride("font_color", _statusIsError ? JukeboxTheme.AccentError : JukeboxTheme.TextMuted);
             return;
         }
@@ -835,6 +997,7 @@ internal sealed partial class JukeboxPanel : PanelContainer
             _isZh,
             "提示：拖动左下角黑胶图标可微调位置；切歌浮窗悬停可看完整路径",
             "Tip: Drag the vinyl icon to adjust position; hover toast for full path");
+        _statusFooterLabel.TooltipText = _statusFooterLabel.Text;
         _statusFooterLabel.AddThemeColorOverride("font_color", JukeboxTheme.TextMuted);
     }
 
@@ -873,6 +1036,7 @@ internal sealed partial class JukeboxPanel : PanelContainer
 
     private void OnVolumeSliderDragEnded(bool valueChanged)
     {
+        _isDraggingVolumeSlider = false;
         if (valueChanged)
         {
             _pendingVolumeSaveTimer = -1f;
@@ -889,6 +1053,48 @@ internal sealed partial class JukeboxPanel : PanelContainer
 
         _controller.SetTrackVolume(target.TrackId, JukeboxConfigData.DefaultTrackVolume, saveImmediately: true);
         RefreshAll();
+    }
+
+    private void ToggleSelectedTrackFavorite()
+    {
+        var target = ResolveVolumeTargetTrack();
+        if (target == null)
+            return;
+
+        bool nowFav = _controller.ToggleFavorite(target.TrackId);
+        SetStatus(
+            nowFav
+                ? JukeboxTheme.T(_isZh, $"已收藏：{target.DisplayTitle}", $"Favorited: {target.DisplayTitle}")
+                : JukeboxTheme.T(_isZh, $"已取消收藏：{target.DisplayTitle}", $"Unfavorited: {target.DisplayTitle}"),
+            isError: false);
+        RefreshAll();
+    }
+
+    private void OpenSelectedTrackExternalLink()
+    {
+        var target = ResolveVolumeTargetTrack();
+        TrackExternalLink? link = _controller.ResolveExternalLink(target);
+        if (link == null)
+            return;
+
+        string? safeUrl = GameTrackCatalog.TrySanitizeExternalUrl(link.Url);
+        if (safeUrl == null)
+            return;
+
+        Error err = OS.ShellOpen(safeUrl);
+        if (err == Error.Ok)
+        {
+            SetStatus(
+                JukeboxTheme.T(_isZh, $"已在浏览器打开：{safeUrl}", $"Opened in browser: {safeUrl}"),
+                isError: false);
+        }
+        else
+        {
+            SetStatus(
+                JukeboxTheme.T(_isZh, $"无法打开链接（{err}）：{safeUrl}", $"Failed to open link ({err}): {safeUrl}"),
+                isError: true);
+        }
+        RefreshStatusFooter();
     }
 
     private void CycleToastDuration()

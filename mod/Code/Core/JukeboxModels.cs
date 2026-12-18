@@ -138,7 +138,19 @@ public sealed class JukeboxConfigData
 
     [JsonPropertyName("track_volumes")]
     public Dictionary<string, float> TrackVolumes { get; set; } = new(StringComparer.Ordinal);
+
+    [JsonPropertyName("favorite_tracks")]
+    public List<string> FavoriteTrackIds { get; set; } = [];
+
+    [JsonPropertyName("track_links")]
+    public Dictionary<string, string> TrackLinks { get; set; } = new(StringComparer.Ordinal);
 }
+
+public sealed record TrackExternalLink(
+    string Url,
+    string LabelZh,
+    string LabelEn,
+    bool IsExactTrackLink);
 
 public interface ILocalAudioBackend
 {

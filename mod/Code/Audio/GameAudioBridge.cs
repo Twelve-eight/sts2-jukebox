@@ -27,7 +27,10 @@ internal sealed class GameAudioBridge : IGameAudioHost
 
     private readonly object _modAudioGate = new();
     private WeakReference<AudioStreamPlayer>? _activeModAudioPlayer;
+    private readonly List<(WeakReference<GodotObject> Sound, float BaseVol, bool IsBusRouted)> _activeModFmodSounds = [];
     private FieldInfo? _baseLibActiveMusicField;
+    private FieldInfo? _baseLibVolumeModDbField;
+    private FieldInfo? _baseLibCurrentTweenField;
     private long _lastHoverSfxTicks;
     private string? _resolvedClickSfx;
 
@@ -85,11 +88,13 @@ internal sealed class GameAudioBridge : IGameAudioHost
         }
     }
 
-    public void SetBaseLibActiveMusicField(FieldInfo? activeMusicField)
+    public void SetBaseLibReflectionFields(FieldInfo? activeMusicField, FieldInfo? volumeModDbField, FieldInfo? currentTweenField)
     {
         lock (_modAudioGate)
         {
             _baseLibActiveMusicField = activeMusicField;
+            _baseLibVolumeModDbField = volumeModDbField;
+            _baseLibCurrentTweenField = currentTweenField;
         }
     }
 
@@ -104,10 +109,41 @@ internal sealed class GameAudioBridge : IGameAudioHost
         }
     }
 
+    public void RegisterModFmodMusic(GodotObject sound, float baseVolume, bool isBusRouted = false)
+    {
+        if (sound == null || !GodotObject.IsInstanceValid(sound))
+            return;
+
+        float safeBase = float.IsNaN(baseVolume) || float.IsInfinity(baseVolume)
+            ? 1f
+            : Math.Clamp(baseVolume, 0f, JukeboxConfigData.MaxTrackVolume);
+
+        lock (_modAudioGate)
+        {
+            for (int i = _activeModFmodSounds.Count - 1; i >= 0; i--)
+            {
+                if (!_activeModFmodSounds[i].Sound.TryGetTarget(out var existing)
+                    || !GodotObject.IsInstanceValid(existing)
+                    || ReferenceEquals(existing, sound))
+                {
+                    _activeModFmodSounds.RemoveAt(i);
+                }
+            }
+            if (_activeModFmodSounds.Count >= 8)
+            {
+                _activeModFmodSounds.RemoveAt(0);
+            }
+            _activeModFmodSounds.Add((new WeakReference<GodotObject>(sound), safeBase, isBusRouted));
+        }
+    }
+
     public void MuteOrScaleModAudio(bool muted, float trackMultiplier, float rawBgmVolume)
     {
         var targets = new List<AudioStreamPlayer>();
+        var fmodTargets = new List<(GodotObject Sound, float BaseVol, bool IsBusRouted)>();
         FieldInfo? activeMusicField;
+        FieldInfo? volumeModDbField;
+        FieldInfo? currentTweenField;
         lock (_modAudioGate)
         {
             if (_activeModAudioPlayer != null
@@ -116,7 +152,22 @@ internal sealed class GameAudioBridge : IGameAudioHost
             {
                 targets.Add(tracked);
             }
+            for (int i = _activeModFmodSounds.Count - 1; i >= 0; i--)
+            {
+                if (_activeModFmodSounds[i].Sound.TryGetTarget(out var fmodObj)
+                    && GodotObject.IsInstanceValid(fmodObj))
+                {
+                    var rec = _activeModFmodSounds[i];
+                    fmodTargets.Add((fmodObj, rec.BaseVol, rec.IsBusRouted));
+                }
+                else
+                {
+                    _activeModFmodSounds.RemoveAt(i);
+                }
+            }
             activeMusicField = _baseLibActiveMusicField;
+            volumeModDbField = _baseLibVolumeModDbField;
+            currentTweenField = _baseLibCurrentTweenField;
         }
 
         if (activeMusicField != null)
@@ -140,22 +191,86 @@ internal sealed class GameAudioBridge : IGameAudioHost
             }
         }
 
-        if (targets.Count == 0)
-            return;
-
-        float targetDb = muted
-            ? -80f
-            : LocalAudioEngine.LinearToDbSafe(LocalVolumeMath.ComputeGodotFallbackLinear(rawBgmVolume, trackMultiplier));
-
-        foreach (var player in targets)
+        if (targets.Count > 0)
         {
+            object? volModSpireField = null;
+            MethodInfo? volModGetter = null;
+            object? tweenSpireField = null;
+            MethodInfo? tweenGetter = null;
             try
             {
-                player.VolumeDb = Math.Clamp(targetDb, -80f, 12f);
+                volModSpireField = volumeModDbField?.GetValue(null);
+                volModGetter = volModSpireField?.GetType().GetMethod("get_Item", [typeof(AudioStreamPlayer)]);
+                tweenSpireField = currentTweenField?.GetValue(null);
+                tweenGetter = tweenSpireField?.GetType().GetMethod("get_Item", [typeof(AudioStreamPlayer)]);
             }
             catch
             {
-                // Ignore if player freed between checks
+                // Ignore reflection failures and fall back gracefully
+            }
+
+            float scaledLinear = Math.Clamp(rawBgmVolume * trackMultiplier, 0f, JukeboxConfigData.MaxTrackVolume);
+            float fallbackDb = LocalAudioEngine.LinearToDbSafe(LocalVolumeMath.ComputeGodotFallbackLinear(rawBgmVolume, trackMultiplier));
+
+            foreach (var player in targets)
+            {
+                try
+                {
+                    if (tweenSpireField != null && tweenGetter != null)
+                    {
+                        if (tweenGetter.Invoke(tweenSpireField, [player]) is Tween activeTween && GodotObject.IsInstanceValid(activeTween))
+                        {
+                            activeTween.Kill();
+                        }
+                    }
+
+                    if (muted)
+                    {
+                        player.VolumeDb = -80f;
+                        continue;
+                    }
+
+                    float targetDb = fallbackDb;
+                    if (volModSpireField != null
+                        && volModGetter != null
+                        && volModGetter.Invoke(volModSpireField, [player]) is Func<float, float> modDbFn)
+                    {
+                        float computed = modDbFn(scaledLinear);
+                        if (!float.IsNaN(computed) && !float.IsInfinity(computed))
+                        {
+                            targetDb = computed;
+                        }
+                    }
+
+                    player.VolumeDb = Math.Clamp(targetDb, -80f, 12f);
+                }
+                catch
+                {
+                    // Ignore if player freed between checks
+                }
+            }
+        }
+
+        float curMaster = GetSettingsMasterVolume();
+        float curBgm = float.IsNaN(rawBgmVolume) ? GetSettingsBgmVolume() : rawBgmVolume;
+        float safeMaster = float.IsNaN(curMaster) ? 1f : Math.Clamp(curMaster, 0f, JukeboxConfigData.MaxTrackVolume);
+        float safeBgm = float.IsNaN(curBgm) ? 1f : Math.Clamp(curBgm, 0f, JukeboxConfigData.MaxTrackVolume);
+        foreach (var (fmodSound, baseVol, isBusRouted) in fmodTargets)
+        {
+            try
+            {
+                // Studio FmodEventInstances already route through bus:/master/music (scale only by trackMultiplier);
+                // raw FmodSound instances bypass Studio buses and must scale by Master * Bgm * trackMultiplier (W29f SJ-M2).
+                float targetFmodVol = muted
+                    ? 0f
+                    : isBusRouted
+                        ? Math.Clamp(baseVol * trackMultiplier, 0f, JukeboxConfigData.MaxTrackVolume)
+                        : Math.Clamp(baseVol * safeMaster * safeBgm * trackMultiplier, 0f, JukeboxConfigData.MaxTrackVolume);
+                fmodSound.Call("set_volume", targetFmodVol);
+            }
+            catch
+            {
+                // Ignore if FmodSound instance was released
             }
         }
     }

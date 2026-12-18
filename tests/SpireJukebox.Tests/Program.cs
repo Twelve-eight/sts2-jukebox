@@ -38,7 +38,8 @@ internal static class Program
         Run("AudioTagReader: Corrupt / Truncated / Empty / Missing Safe Fallback", TestCorruptAndFallback);
 
         // 2. GameTrackCatalog & GalGame Toast formatting tests
-        Run("GameTrackCatalog: All 23 live v0.115.0 StS2 tracks resolve ZH & EN", TestAllVanillaTracks);
+        Run("GameTrackCatalog: All 24 live v0.115.0 StS2 tracks preserve official untranslated English names & trigger scenarios", TestAllVanillaTracks);
+        Run("GameTrackCatalog: Boss dynamic phases, search by ZH boss names & non-clobbering Act Progress guard", TestBossPhasesAndScenarioSearch);
         Run("GameTrackCatalog: Unknown custom FMOD & res:// path beautification", TestUnknownTrackBeautify);
         Run("GameTrackCatalog: Middle-ellipsis path truncation & GalGame Toast format", TestToastFormatting);
 
@@ -57,6 +58,7 @@ internal static class Program
         Run("JukeboxController [M1]: Short-play (<1.5s x3) auto-advance circuit breaker", TestShortPlayCircuitBreaker);
         Run("JukeboxController [M2]: Live hook BGM/Master sync, BaseLib UpdateVolumes & Stop reset to 100%", TestControllerMuteRestoreAndLiveVolumes);
         Run("JukeboxController [Minor]: Loop modes & PlayFile failure preserves index/history", TestControllerLoopModesAndFailureSafety);
+        Run("Favorites & External Links: Persistence, cross-source filter & strict https-only sanitization", TestFavoritesAndExternalLinks);
 
         Console.WriteLine();
         Console.WriteLine($"=== SUMMARY: {_passed} passed, {_failed} failed ===");
@@ -594,6 +596,7 @@ internal static class Program
         string[] liveEvents =
         [
             "event:/music/menu_update",
+            "event:/temp/sfx/game_over",
             "event:/music/act1_a1_v1",
             "event:/music/act1_a2_v2",
             "event:/music/act1_b1_v1",
@@ -618,13 +621,109 @@ internal static class Program
             "event:/music/event_wongos"
         ];
 
+        AssertEqual(24, GameTrackCatalog.GetVanillaCatalog().Count, "Visible vanilla catalog should have exact 24 live v0.115.0 tracks (no duplicate aliases)");
+
         foreach (string ev in liveEvents)
         {
             string zh = GameTrackCatalog.ResolveGameTrackTitle(ev, isChinese: true);
             string en = GameTrackCatalog.ResolveGameTrackTitle(ev, isChinese: false);
-            Assert(!string.IsNullOrWhiteSpace(zh) && !zh.Contains("event:/"), $"ZH title missing for {ev}: {zh}");
-            Assert(!string.IsNullOrWhiteSpace(en) && !en.Contains("event:/"), $"EN title missing for {ev}: {en}");
-            Assert(zh != en, $"ZH and EN should be distinct localized strings for {ev}");
+            Assert(!string.IsNullOrWhiteSpace(zh) && !zh.Contains("event:/"), $"Title missing for {ev}: {zh}");
+            AssertEqual(en, zh, $"Official English-only track must NOT be translated into Chinese for {ev}");
+            Assert(!zh.Any(ch => ch >= 0x4E00 && ch <= 0x9FFF), $"Unexpected unofficial CJK translation for {ev}: {zh}");
+
+            string? scZh = GameTrackCatalog.ResolveTriggerScenario(ev, isChinese: true);
+            string? scEn = GameTrackCatalog.ResolveTriggerScenario(ev, isChinese: false);
+            Assert(!string.IsNullOrWhiteSpace(scZh), $"Trigger scenario ZH missing for {ev}");
+            Assert(!string.IsNullOrWhiteSpace(scEn), $"Trigger scenario EN missing for {ev}");
+        }
+
+        // Legacy alias still resolves by lookup even though excluded from visible catalog
+        AssertEqual("Main Menu", GameTrackCatalog.ResolveGameTrackTitle("event:/music/main_menu", isChinese: true), "Legacy alias lookup works");
+    }
+
+    private static void TestBossPhasesAndScenarioSearch()
+    {
+        // 1. Verify Boss & Act dynamic phase parameter formatting
+        string? v1 = GameTrackCatalog.FormatPhaseParameterNote("vantom_progress", 1f, isChinese: true, out bool toastV1);
+        string? v2 = GameTrackCatalog.FormatPhaseParameterNote("vantom_progress", 2f, isChinese: true, out bool toastV2);
+        string? v3 = GameTrackCatalog.FormatPhaseParameterNote("vantom_progress", 3f, isChinese: true, out bool toastV3);
+        Assert(toastV1 && toastV2 && toastV3 && v1!.Contains("墨") && v2!.Contains("墨水长枪") && v3!.Contains("肢解"),
+            $"Vantom phase notes unexpected: {v1} | {v2} | {v3}");
+
+        string? ts1 = GameTrackCatalog.FormatPhaseParameterNote("test_subject_progress", 1f, isChinese: true, out bool toastTs1);
+        string? ts2 = GameTrackCatalog.FormatPhaseParameterNote("test_subject_progress", 2f, isChinese: true, out bool toastTs2);
+        Assert(toastTs1 && toastTs2 && ts1!.Contains("假死") && ts2!.Contains("重生"),
+            $"Test Subject phase notes unexpected: {ts1} | {ts2}");
+
+        string? q1 = GameTrackCatalog.FormatPhaseParameterNote("queen_progress", 1f, isChinese: true, out bool toastQ1);
+        string? q2 = GameTrackCatalog.FormatPhaseParameterNote("queen_progress", 2f, isChinese: true, out bool toastQ2);
+        Assert(!toastQ1 && toastQ2 && q1 != null && q2!.Contains("激怒"),
+            $"Queen phase notes unexpected: {q1} | {q2}");
+
+        string? a1 = GameTrackCatalog.FormatPhaseParameterNote("aeonglass_progress", 1f, isChinese: true, out bool toastA1);
+        Assert(!toastA1 && a1 != null, $"Aeonglass phase note unexpected: {a1}");
+
+        string? e2 = GameTrackCatalog.FormatPhaseParameterNote("Progress", 8f, isChinese: true, out bool toastE2);
+        Assert(toastE2 && e2!.Contains("精英战·二阶段"), $"Elite Phase 2 note unexpected: {e2}");
+
+        // 2. Verify Chinese boss names search works on untranslated English catalog + Act Progress guard protects Boss tracks
+        string tempRoot = CreateTempTestDir("boss-phases");
+        try
+        {
+            var store = new JukeboxConfigStore(Path.Combine(tempRoot, "config.json"));
+            store.Load(Path.Combine(tempRoot, "Music"));
+            var ctrl = new JukeboxController(store, new FakeLocalAudioBackend(), new FakeGameAudioHost(), () => true);
+
+            Assert(ctrl.FilterGameTracks("女王").Any(t => t.RawPath == "event:/music/act3_boss_queen"), "ZH search '女王' finds The Queen");
+            Assert(ctrl.FilterGameTracks("永世沙漏").Any(t => t.RawPath == "event:/music/act3_boss_aeonglass"), "ZH search '永世沙漏' finds Aeonglass");
+            Assert(ctrl.FilterGameTracks("墨灵").Any(t => t.RawPath == "event:/music/act1_boss_vantom"), "ZH search '墨灵' finds Vantom");
+            Assert(ctrl.FilterGameTracks("实验体").Any(t => t.RawPath == "event:/music/act3_boss_test_subject"), "ZH search '实验体' finds Test Subject");
+
+            int toastCount = 0;
+            ToastDisplayData? lastToast = null;
+            ctrl.ToastRequested += td => { toastCount++; lastToast = td; };
+
+            ctrl.OnGameTrackStarted("event:/music/act1_boss_vantom", TrackSourceKind.GameFmod);
+            AssertEqual(1, toastCount, "Initial boss track emits toast");
+
+            // Act Progress update with mismatched expectedTrackRawPath MUST NOT overwrite Vantom's phase
+            ctrl.OnGameTrackPhaseUpdated("Progress", 6f, expectedTrackRawPath: "event:/music/act1_a1_v1");
+            AssertEqual(null, ctrl.CurrentGameTrack!.VariantNote, "Act Progress must not clobber Boss track");
+
+            // Genuine Vantom phase transition emits updated toast (only once per distinct phase)
+            ctrl.OnGameTrackPhaseUpdated("vantom_progress", 2f);
+            AssertEqual(2, toastCount, "Vantom phase 2 emits toast");
+            Assert(lastToast != null && lastToast.TitleLine.Contains("Vantom") && lastToast.TitleLine.Contains("墨水长枪"),
+                $"Vantom phase 2 toast unexpected: {lastToast?.TitleLine}");
+
+            // M2 regression: Ceremonial Beast P2 + ringing=1 -> ringing=0 restores P2 cleanly without duplicate P2 toast
+            ctrl.OnGameTrackStarted("event:/music/act1_boss_ceremonial_beast", TrackSourceKind.GameFmod);
+            int cbToastsStart = toastCount;
+            ctrl.OnGameTrackPhaseUpdated("ceremonial_beast_progress", 1f);
+            AssertEqual(cbToastsStart + 1, toastCount, "Ceremonial Beast P2 toasts once");
+            ctrl.OnGameTrackPhaseUpdated("ringing", 1f);
+            Assert(ctrl.CurrentGameTrack!.VariantNote!.Contains("阶段二") && ctrl.CurrentGameTrack.VariantNote.Contains("昏眩失真"),
+                $"Aux ringing should compose with P2, got: {ctrl.CurrentGameTrack.VariantNote}");
+            ctrl.OnGameTrackPhaseUpdated("ringing", 0f);
+            Assert(ctrl.CurrentGameTrack.VariantNote!.Contains("阶段二") && !ctrl.CurrentGameTrack.VariantNote.Contains("昏眩"),
+                $"Clearing ringing=0 must restore P2 note cleanly, got: {ctrl.CurrentGameTrack.VariantNote}");
+            ctrl.OnGameTrackPhaseUpdated("ceremonial_beast_progress", 1f);
+            AssertEqual(cbToastsStart + 1, toastCount, "Repeated Ceremonial Beast P2 must NOT spam toast");
+
+            // M5 regression: Background game track start while Local Playlist is active must NOT fire ActiveTrackChanged
+            string musicDir = Path.Combine(tempRoot, "Music");
+            Directory.CreateDirectory(musicDir);
+            File.WriteAllBytes(Path.Combine(musicDir, "LocalSong.ogg"), BuildSyntheticOgg("Local Song", "Tester"));
+            ctrl.ScanLocalFolders();
+            Assert(ctrl.PlayLocalIndex(0), "Play local song");
+            int activeEvents = 0;
+            ctrl.ActiveTrackChanged += _ => activeEvents++;
+            ctrl.OnGameTrackStarted("event:/music/act3_boss_queen", TrackSourceKind.GameFmod);
+            AssertEqual(0, activeEvents, "Background game BGM switch during Local playback must not hijack ActiveTrackChanged");
+        }
+        finally
+        {
+            TryDeleteDir(tempRoot);
         }
     }
 
@@ -725,6 +824,8 @@ internal static class Program
             store.Load(Path.Combine(tempRoot, "Music"));
             Assert(warned, "Expected warning on corrupt JSON");
             AssertEqual(CornerAnchor.BottomLeft, store.Data.Corner, "Fallback default corner");
+            Assert(Directory.GetFiles(tempRoot, "config.json.corrupt.*.bak").Length == 1,
+                "M1: Corrupt config.json must be backed up before reset");
         }
         finally
         {
@@ -1181,6 +1282,87 @@ internal static class Program
             ModAudioMuted = muted;
             LastModAudioMult = trackMultiplier;
             LastModAudioRawBgm = rawBgmVolume;
+        }
+    }
+
+    private static void TestFavoritesAndExternalLinks()
+    {
+        // 1. Strict https-only URL validation (blocks file://, javascript:, http://, control chars)
+        AssertEqual("https://clarkaboudmusic.bandcamp.com/",
+            GameTrackCatalog.TrySanitizeExternalUrl("  https://clarkaboudmusic.bandcamp.com/  "),
+            "Valid https URL accepted");
+        Assert(GameTrackCatalog.TrySanitizeExternalUrl("http://example.com/song") == null, "Plain http rejected");
+        Assert(GameTrackCatalog.TrySanitizeExternalUrl("file:///C:/Windows/calc.exe") == null, "file:// rejected");
+        Assert(GameTrackCatalog.TrySanitizeExternalUrl("javascript:alert(1)") == null, "javascript: rejected");
+        Assert(GameTrackCatalog.TrySanitizeExternalUrl("https://example.com/\nfoo") == null, "Control char rejected");
+        Assert(GameTrackCatalog.TrySanitizeExternalUrl("https://clarkaboudmusic.bandcamp.com@evil.example/") == null, "UserInfo phishing URL rejected");
+
+        // 2. Favorites & custom TrackLinks round-trip persistence + cross-source FilterAllFavoriteTracks
+        string tempRoot = CreateTempTestDir("fav-links");
+        try
+        {
+            string musicDir = Path.Combine(tempRoot, "Music");
+            Directory.CreateDirectory(musicDir);
+            string songPath = Path.Combine(musicDir, "MyFavSong.ogg");
+            File.WriteAllBytes(songPath, BuildSyntheticOgg("My Fav Song", "Tester"));
+
+            string cfgPath = Path.Combine(tempRoot, "config.json");
+            var store = new JukeboxConfigStore(cfgPath);
+            store.Load(musicDir);
+
+            var localBackend = new FakeLocalAudioBackend();
+            var gameHost = new FakeGameAudioHost();
+            var ctrl = new JukeboxController(store, localBackend, gameHost, () => true);
+            ctrl.ScanLocalFolders();
+
+            string localId = ctrl.LocalTracks[0].TrackId;
+            string gameId = JukeboxConfigStore.NormalizeTrackKey("event:/music/act3_boss_aeonglass");
+
+            Assert(ctrl.ToggleFavorite(localId), "First toggle favorites local track");
+            Assert(ctrl.ToggleFavorite(gameId), "First toggle favorites game track");
+            Assert(ctrl.IsFavorite(localId) && ctrl.IsFavorite(gameId), "Both tracks marked favorite");
+            AssertEqual(2, store.GetFavoriteCount(), "Favorite count == 2");
+
+            var allFavs = ctrl.FilterAllFavoriteTracks(null);
+            AssertEqual(2, allFavs.Count, "FilterAllFavoriteTracks returns both local and game favorites");
+            var searchFav = ctrl.FilterAllFavoriteTracks("Aeonglass");
+            AssertEqual(1, searchFav.Count, "FilterAllFavoriteTracks search filters accurately");
+            AssertEqual("Act 3 Boss — Aeonglass", searchFav[0].DisplayTitle, "Official untranslated English title preserved in favorites");
+
+            // Official fallback link for StS2 vanilla GameFmod -> Clark Aboud Bandcamp
+            TrackExternalLink? gameLink = ctrl.ResolveExternalLink(searchFav[0]);
+            Assert(gameLink != null && gameLink.Url == GameTrackCatalog.OfficialComposerBandcampUrl && !gameLink.IsExactTrackLink,
+                $"GameFmod fallback link unexpected: {gameLink?.Url}");
+
+            // Local track has no link until user sets valid https link
+            Assert(ctrl.ResolveExternalLink(ctrl.LocalTracks[0]) == null, "Local track has no default external link");
+            Assert(!store.SetCustomTrackLink(localId, "file:///evil.exe"), "Custom non-https link rejected");
+            Assert(store.SetCustomTrackLink(localId, "https://store.steampowered.com/app/2868840/"), "Custom https link accepted");
+            TrackExternalLink? localLink = ctrl.ResolveExternalLink(ctrl.LocalTracks[0]);
+            Assert(localLink != null && localLink.IsExactTrackLink && localLink.Url.StartsWith("https://store.steampowered.com/"),
+                $"Custom local link resolution failed: {localLink?.Url}");
+
+            // Reload from disk verifies JSON persistence + sanitization
+            var reloaded = new JukeboxConfigStore(cfgPath);
+            reloaded.Load(musicDir);
+            AssertEqual(2, reloaded.GetFavoriteCount(), "Reloaded favorite count preserved");
+            Assert(reloaded.IsFavorite(localId) && reloaded.IsFavorite(gameId), "Reloaded favorite keys preserved");
+            Assert(reloaded.GetCustomTrackLink(localId)?.StartsWith("https://store.steampowered.com/") == true, "Reloaded custom link preserved");
+
+            // M4 regression: Orphan persisted favorite (e.g., removed mod BGM) still surfaces in FilterAllFavoriteTracks so user can unfavorite
+            Assert(reloaded.ToggleFavorite("res://RemovedMod/bgm/hidden_theme.ogg"), "Add orphan mod favorite");
+            var ctrl2 = new JukeboxController(reloaded, new FakeLocalAudioBackend(), new FakeGameAudioHost(), () => true);
+            var favsWithOrphan = ctrl2.FilterAllFavoriteTracks(null);
+            AssertEqual(reloaded.GetFavoriteCount(), favsWithOrphan.Count, "Orphan favorites must remain visible and match favorite count");
+            Assert(favsWithOrphan.Any(t => t.TrackId == "res://removedmod/bgm/hidden_theme.ogg"), "Orphan track present in favorites list");
+
+            // Untoggle removes favorite
+            Assert(!reloaded.ToggleFavorite(localId), "Second toggle removes favorite");
+            AssertEqual(2, reloaded.GetFavoriteCount(), "Favorite count decremented to 2");
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
         }
     }
 }

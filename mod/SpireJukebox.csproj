@@ -11,8 +11,10 @@
         <PathMap>$(AppOutputBase)=.\</PathMap>
         <GodotDisabledSourceGenerators>GodotPluginsInitializer</GodotDisabledSourceGenerators>
 
-        <!-- Read-only reference to live Steam v0.115.0 assemblies (never written to). -->
-        <Sts2DataDir Condition="'$(Sts2DataDir)' == ''">G:\steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64</Sts2DataDir>
+        <!-- Read-only reference to live Steam v0.115.0 assemblies (never written to); supports -p:Sts2Path="..." or -p:Sts2DataDir="..." -->
+        <Sts2DataDir Condition="'$(Sts2DataDir)' == '' and '$(Sts2Path)' != ''">$(Sts2Path)\data_sts2_windows_x86_64</Sts2DataDir>
+        <Sts2DataDir Condition="'$(Sts2DataDir)' == '' and Exists('G:\steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64')">G:\steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64</Sts2DataDir>
+        <Sts2DataDir Condition="'$(Sts2DataDir)' == '' and Exists('C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64')">C:\Program Files (x86)\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64</Sts2DataDir>
 
         <!-- Suppress architecture mismatch warning (MSIL vs x64) and STS002 (no model loc tables). -->
         <NoWarn>$(NoWarn);MSB3270;STS002</NoWarn>

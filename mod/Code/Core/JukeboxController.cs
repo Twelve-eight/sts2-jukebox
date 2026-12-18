@@ -26,6 +26,9 @@ public sealed class JukeboxController
     private readonly List<JukeboxTrackInfo> _localTracks = [];
     private readonly List<JukeboxTrackInfo> _capturedGameTracks = [];
     private readonly List<int> _shuffleHistory = [];
+    private readonly HashSet<string> _toastedPhaseNotes = new(StringComparer.Ordinal);
+    private string? _activePrimaryPhaseNote;
+    private string? _activeAuxPhaseNote;
 
     private float _lastObservedGameBgmVol;
     private float _lastObservedMasterVol;
@@ -167,13 +170,17 @@ public sealed class JukeboxController
         return _localTracks.Count;
     }
 
-    public IReadOnlyList<JukeboxTrackInfo> FilterLocalTracks(string? query)
+    public IReadOnlyList<JukeboxTrackInfo> FilterLocalTracks(string? query, bool favoritesOnly = false)
     {
+        IEnumerable<JukeboxTrackInfo> source = favoritesOnly
+            ? _localTracks.Where(t => _configStore.IsFavorite(t.TrackId))
+            : _localTracks;
+
         if (string.IsNullOrWhiteSpace(query))
-            return _localTracks;
+            return source is IReadOnlyList<JukeboxTrackInfo> list ? list : source.ToList();
 
         string q = query.Trim();
-        return _localTracks
+        return source
             .Where(t =>
                 t.DisplayTitle.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                 (t.Artist != null && t.Artist.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
@@ -181,7 +188,7 @@ public sealed class JukeboxController
             .ToList();
     }
 
-    public IReadOnlyList<JukeboxTrackInfo> FilterGameTracks(string? query, bool includeVanillaCatalog = true)
+    public IReadOnlyList<JukeboxTrackInfo> FilterGameTracks(string? query, bool includeVanillaCatalog = true, bool favoritesOnly = false)
     {
         bool isZh = SafeIsChinese();
         var merged = new List<JukeboxTrackInfo>(_capturedGameTracks.Count + 24);
@@ -207,22 +214,136 @@ public sealed class JukeboxController
                 {
                     merged.Add(new JukeboxTrackInfo(
                         TrackId: id,
-                        DisplayTitle: isZh ? entry.ZhName : entry.EnName,
+                        DisplayTitle: entry.OfficialName,
                         RawPath: entry.EventPath,
                         SourceKind: TrackSourceKind.GameFmod));
                 }
             }
         }
 
+        IEnumerable<JukeboxTrackInfo> filtered = favoritesOnly
+            ? merged.Where(t => _configStore.IsFavorite(t.TrackId))
+            : merged;
+
         if (string.IsNullOrWhiteSpace(query))
-            return merged;
+            return filtered is IReadOnlyList<JukeboxTrackInfo> list ? list : filtered.ToList();
 
         string q = query.Trim();
-        return merged
+        return filtered
             .Where(t =>
-                t.DisplayTitle.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                t.RawPath.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                if (t.DisplayTitle.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    t.RawPath.Contains(q, StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                string? scZh = GameTrackCatalog.ResolveTriggerScenario(t.RawPath, isChinese: true);
+                if (scZh != null && scZh.Contains(q, StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                string? scEn = GameTrackCatalog.ResolveTriggerScenario(t.RawPath, isChinese: false);
+                return scEn != null && scEn.Contains(q, StringComparison.OrdinalIgnoreCase);
+            })
             .ToList();
+    }
+
+    public bool IsFavorite(string? trackId) => _configStore.IsFavorite(trackId);
+
+    public bool ToggleFavorite(string? trackId)
+    {
+        bool nowFav = _configStore.ToggleFavorite(trackId, saveImmediately: true);
+        NotifyStateChanged();
+        return nowFav;
+    }
+
+    public IReadOnlyList<JukeboxTrackInfo> FilterAllFavoriteTracks(string? query)
+    {
+        var favLocal = FilterLocalTracks(query, favoritesOnly: true);
+        var favGame = FilterGameTracks(query, includeVanillaCatalog: true, favoritesOnly: true);
+        var merged = new List<JukeboxTrackInfo>(favLocal.Count + favGame.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var t in favLocal)
+        {
+            if (seen.Add(t.TrackId)) merged.Add(t);
+        }
+        foreach (var t in favGame)
+        {
+            if (seen.Add(t.TrackId)) merged.Add(t);
+        }
+
+        // Surface persisted favorite IDs whose local file or un-captured mod track is currently offline,
+        // so the ★ Fav(N) count matches the list and users can still inspect or unfavorite them.
+        bool isZh = SafeIsChinese();
+        string? q = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
+        foreach (string favId in _configStore.Data.FavoriteTrackIds.ToArray())
+        {
+            if (!seen.Add(favId))
+                continue;
+
+            var kind = favId.StartsWith("event:/", StringComparison.OrdinalIgnoreCase)
+                ? TrackSourceKind.GameFmod
+                : (favId.StartsWith("res://", StringComparison.OrdinalIgnoreCase) || favId.StartsWith("user://", StringComparison.OrdinalIgnoreCase)
+                    ? TrackSourceKind.GameModAudio
+                    : TrackSourceKind.LocalFile);
+
+            string title = kind == TrackSourceKind.LocalFile
+                ? Path.GetFileNameWithoutExtension(favId)
+                : GameTrackCatalog.ResolveGameTrackTitle(favId, isZh);
+            if (string.IsNullOrWhiteSpace(title))
+                title = favId;
+
+            if (q != null
+                && !title.Contains(q, StringComparison.OrdinalIgnoreCase)
+                && !favId.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            merged.Add(new JukeboxTrackInfo(
+                TrackId: favId,
+                DisplayTitle: title,
+                RawPath: favId,
+                SourceKind: kind));
+        }
+
+        return merged;
+    }
+
+    public TrackExternalLink? ResolveExternalLink(JukeboxTrackInfo? track)
+    {
+        if (track == null)
+            return null;
+
+        string? customUrl = _configStore.GetCustomTrackLink(track.TrackId);
+        if (customUrl != null)
+        {
+            return new TrackExternalLink(
+                Url: customUrl,
+                LabelZh: "打开绑定链接",
+                LabelEn: "Open Track Link",
+                IsExactTrackLink: true);
+        }
+
+        string? officialTrackUrl = GameTrackCatalog.ResolveOfficialTrackUrl(track.RawPath);
+        if (officialTrackUrl != null)
+        {
+            return new TrackExternalLink(
+                Url: officialTrackUrl,
+                LabelZh: "官方原声链接",
+                LabelEn: "Official OST Link",
+                IsExactTrackLink: true);
+        }
+
+        if (track.SourceKind == TrackSourceKind.GameFmod)
+        {
+            return new TrackExternalLink(
+                Url: GameTrackCatalog.OfficialComposerBandcampUrl,
+                LabelZh: "作曲家 Clark Aboud 官方页（StS2 独立 OST 尚未上架）",
+                LabelEn: "Composer Clark Aboud Official Bandcamp (StS2 OST not yet released)",
+                IsExactTrackLink: false);
+        }
+
+        return null;
     }
 
     public void OnGameTrackStarted(string? rawPath, TrackSourceKind sourceKind = TrackSourceKind.GameFmod, string? variantNote = null)
@@ -235,9 +356,23 @@ public sealed class JukeboxController
         bool isZh = SafeIsChinese();
         string title = GameTrackCatalog.ResolveGameTrackTitle(cleanRaw, isZh);
 
-        bool sameTrackAndVariant = CurrentGameTrack != null
-            && string.Equals(CurrentGameTrack.TrackId, trackId, StringComparison.Ordinal)
-            && string.Equals(CurrentGameTrack.VariantNote, variantNote, StringComparison.Ordinal);
+        bool isSameTrack = CurrentGameTrack != null
+            && string.Equals(CurrentGameTrack.TrackId, trackId, StringComparison.Ordinal);
+
+        if (!isSameTrack)
+        {
+            _activePrimaryPhaseNote = variantNote;
+            _activeAuxPhaseNote = null;
+            _toastedPhaseNotes.Clear();
+        }
+        else if (!string.IsNullOrWhiteSpace(variantNote))
+        {
+            _activePrimaryPhaseNote = variantNote;
+        }
+
+        string? composedNote = ComposePhaseNote(_activePrimaryPhaseNote, _activeAuxPhaseNote);
+        bool sameTrackAndVariant = isSameTrack
+            && string.Equals(CurrentGameTrack!.VariantNote, composedNote, StringComparison.Ordinal);
 
         var trackInfo = new JukeboxTrackInfo(
             TrackId: trackId,
@@ -245,7 +380,7 @@ public sealed class JukeboxController
             RawPath: cleanRaw,
             SourceKind: sourceKind,
             Artist: null,
-            VariantNote: variantNote);
+            VariantNote: composedNote);
 
         CurrentGameTrack = trackInfo;
         RecordCapturedGameTrack(trackInfo);
@@ -257,7 +392,11 @@ public sealed class JukeboxController
             EmitToastIfEnabled(trackInfo);
         }
 
-        ActiveTrackChanged?.Invoke(trackInfo);
+        // Only notify active display change when game audio is actually in foreground (avoid hijacking local mode slider).
+        if (!IsLocalAudioActive)
+        {
+            ActiveTrackChanged?.Invoke(trackInfo);
+        }
         NotifyStateChanged();
     }
 
@@ -266,19 +405,83 @@ public sealed class JukeboxController
         if (CurrentGameTrack == null || string.IsNullOrWhiteSpace(value))
             return;
 
-        string note = string.IsNullOrWhiteSpace(parameter) ? value.Trim() : $"{parameter.Trim()}: {value.Trim()}";
-        if (string.Equals(CurrentGameTrack.VariantNote, note, StringComparison.Ordinal))
+        string? note = GameTrackCatalog.FormatStringParameterNote(parameter, value, SafeIsChinese(), out bool shouldToast);
+        if (string.IsNullOrWhiteSpace(note))
             return;
 
-        CurrentGameTrack = CurrentGameTrack with { VariantNote = note };
+        ApplyPrimaryPhaseNote(note, shouldToast);
+    }
+
+    public void OnGameTrackPhaseUpdated(string? parameter, float value, string? expectedTrackRawPath = null)
+    {
+        if (CurrentGameTrack == null)
+            return;
+
+        // Guard against global Act "Progress" updates clobbering a custom Boss/Event track's phase note.
+        if (!string.IsNullOrWhiteSpace(expectedTrackRawPath))
+        {
+            string expectedId = JukeboxConfigStore.NormalizeTrackKey(expectedTrackRawPath);
+            if (!string.Equals(CurrentGameTrack.TrackId, expectedId, StringComparison.Ordinal))
+                return;
+        }
+
+        string? note = GameTrackCatalog.FormatPhaseParameterNote(parameter, value, SafeIsChinese(), out bool shouldToast);
+
+        // Auxiliary overlays (ringing / beckon / kaiser_crab_direction) are tracked separately so clearing them
+        // restores the underlying Boss phase cleanly without clobbering or triggering duplicate P2 toasts.
+        if (GameTrackCatalog.IsAuxiliaryPhaseParameter(parameter))
+        {
+            if (string.Equals(_activeAuxPhaseNote, note, StringComparison.Ordinal))
+                return;
+
+            _activeAuxPhaseNote = note;
+            CommitComposedPhaseNote(shouldToast: false, toastKey: null);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(note))
+            return;
+
+        ApplyPrimaryPhaseNote(note, shouldToast);
+    }
+
+    private void ApplyPrimaryPhaseNote(string note, bool shouldToast)
+    {
+        if (CurrentGameTrack == null || string.Equals(_activePrimaryPhaseNote, note, StringComparison.Ordinal))
+            return;
+
+        _activePrimaryPhaseNote = note;
+        CommitComposedPhaseNote(shouldToast, toastKey: note);
+    }
+
+    private void CommitComposedPhaseNote(bool shouldToast, string? toastKey)
+    {
+        if (CurrentGameTrack == null)
+            return;
+
+        string? composed = ComposePhaseNote(_activePrimaryPhaseNote, _activeAuxPhaseNote);
+        if (string.Equals(CurrentGameTrack.VariantNote, composed, StringComparison.Ordinal))
+            return;
+
+        CurrentGameTrack = CurrentGameTrack with { VariantNote = composed };
         RecordCapturedGameTrack(CurrentGameTrack);
 
-        if (!IsLocalAudioActive)
+        if (shouldToast && !IsLocalAudioActive && !string.IsNullOrWhiteSpace(toastKey) && _toastedPhaseNotes.Add(toastKey))
         {
             EmitToastIfEnabled(CurrentGameTrack);
         }
 
         NotifyStateChanged();
+    }
+
+    private static string? ComposePhaseNote(string? primary, string? aux)
+    {
+        bool hasP = !string.IsNullOrWhiteSpace(primary);
+        bool hasA = !string.IsNullOrWhiteSpace(aux);
+        if (hasP && hasA) return $"{primary!.Trim()} · {aux!.Trim()}";
+        if (hasP) return primary!.Trim();
+        if (hasA) return aux!.Trim();
+        return null;
     }
 
     public void OnGameTrackStopped()
@@ -287,6 +490,9 @@ public sealed class JukeboxController
             return;
 
         CurrentGameTrack = null;
+        _activePrimaryPhaseNote = null;
+        _activeAuxPhaseNote = null;
+        _toastedPhaseNotes.Clear();
 
         // Reset FMOD BGM bus multiplier back to 100% baseline so a previous track's custom gain does not leak
         if (!IsLocalAudioActive)
@@ -303,7 +509,10 @@ public sealed class JukeboxController
     /// </summary>
     public float ComputeEffectiveGameBgmVolumeForHook(float incomingRawGameBgmVol)
     {
-        float rawBgm = Math.Clamp(incomingRawGameBgmVol, 0f, JukeboxConfigData.MaxTrackVolume);
+        float safeIncoming = float.IsNaN(incomingRawGameBgmVol) || float.IsInfinity(incomingRawGameBgmVol)
+            ? GetCurrentRawBgmVolume()
+            : incomingRawGameBgmVol;
+        float rawBgm = Math.Clamp(safeIncoming, 0f, JukeboxConfigData.MaxTrackVolume);
         _lastObservedGameBgmVol = rawBgm;
         _hasObservedGameBgmVol = true;
 
@@ -331,7 +540,10 @@ public sealed class JukeboxController
     /// </summary>
     public void OnMasterVolumeChanged(float incomingMasterVol)
     {
-        float rawMaster = Math.Clamp(incomingMasterVol, 0f, JukeboxConfigData.MaxTrackVolume);
+        float safeIncoming = float.IsNaN(incomingMasterVol) || float.IsInfinity(incomingMasterVol)
+            ? GetCurrentRawMasterVolume()
+            : incomingMasterVol;
+        float rawMaster = Math.Clamp(safeIncoming, 0f, JukeboxConfigData.MaxTrackVolume);
         _lastObservedMasterVol = rawMaster;
         _hasObservedMasterVol = true;
 
